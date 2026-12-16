@@ -2,11 +2,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
   getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc, writeBatch,
-  onSnapshot, query, where, limit, serverTimestamp, arrayUnion, deleteField
+  onSnapshot, query, where, limit, serverTimestamp, arrayUnion, arrayRemove, deleteField
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { getMessaging, getToken, isSupported } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js';
 import { firebaseConfig, VAPID_KEY, NOMBRE, DOMINIO, SUFIJO_PIN } from './config.js';
 import { I, T } from './iconos.js';
+import { pdfInforme, nombreArchivo, mesLargo, textoBanco } from './informe.js';
 import { hoy, mesActual, addMes, mesNom, fmt, fFecha, r2, expensaDe, aprobados, vigentes, suma, cuenta, saldoTeorico, claveExtra } from './calc.js';
 
 const app = initializeApp(firebaseConfig);
@@ -58,7 +59,9 @@ function normCfg(d) {
     extras: d.extras || [],
     categorias: d.categorias?.length ? d.categorias : CATS,
     banco: d.banco || null,
-    benef: d.benef || []
+    benef: d.benef || [],
+    recordatorio: d.recordatorio !== false,
+    ultimoRecordatorio: d.ultimoRecordatorio || ''
   };
 }
 
@@ -89,12 +92,15 @@ function abrirImagen(file) {
     img.onload = () => res(img); img.onerror = () => rej(new Error('No se pudo leer la imagen')); img.src = url;
   });
 }
-async function pdfACanvas(buf) {
+async function cargarPdfJs() {
   if (!window.pdfjsLib) {
     await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   }
-  const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+  return window.pdfjsLib;
+}
+async function pdfACanvas(buf) {
+  const pdf = await (await cargarPdfJs()).getDocument({ data: buf }).promise;
   const page = await pdf.getPage(1);
   const v0 = page.getViewport({ scale: 1 });
   const vp = page.getViewport({ scale: Math.min(3, 1600 / Math.max(v0.width, v0.height)) });
@@ -143,7 +149,7 @@ async function mostrarImagen(imgId, sel) {
 function verGrande(data) {
   const ov = $('#ov');
   ov.innerHTML = `<button class="cerrar">${I('cerrar')} Cerrar</button><img src="${data}">`;
-  ov.hidden = false; ov.classList.remove('zoom');
+  ov.hidden = false; ov.classList.remove('zoom', 'claro');
   ov.querySelector('.cerrar').onclick = () => { ov.hidden = true; ov.innerHTML = ''; };
   ov.querySelector('img').onclick = () => ov.classList.toggle('zoom');
 }
@@ -202,8 +208,36 @@ async function tomarCompartido() {
 }
 const tomandoCompartido = tomarCompartido();
 
-const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+// ---------- botón "Instalar app" (se ve solo mientras la app no está instalada) ----------
+// Android/Chrome/Edge avisan que se puede instalar (beforeinstallprompt); iPhone no: ahí se muestran los pasos.
+let pedidoInstalar = null, recienInstalada = false;
+const enModoApp = () => instalada || recienInstalada || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const puedeInstalar = () => !enModoApp() && (!!pedidoInstalar || esIOS);
+const repintarInstalar = () => { pintarHeader(); const b = $('#linst'); if (b) b.hidden = !puedeInstalar(); };
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); pedidoInstalar = e; repintarInstalar(); });
+window.addEventListener('appinstalled', () => { pedidoInstalar = null; recienInstalada = true; repintarInstalar(); toast('App instalada ✓ Abrila desde el ícono.', 4000); });
+async function instalarApp() {
+  if (pedidoInstalar) {
+    const p = pedidoInstalar; p.prompt();
+    const r = await p.userChoice.catch(() => ({}));
+    if (r.outcome === 'accepted') { pedidoInstalar = null; recienInstalada = true; }
+    repintarInstalar();
+    return;
+  }
+  const ov = $('#ov');
+  ov.innerHTML = `<div class="modal"><h3>Instalar en iPhone / iPad</h3>
+    <ol><li>Abrí esta página en <b>Safari</b>.</li>
+    <li>Tocá el botón <b>Compartir</b> (el cuadrado con la flecha hacia arriba).</li>
+    <li>Elegí <b>"Agregar a inicio"</b> y tocá <b>Agregar</b>.</li>
+    <li>Abrí la app desde el ícono nuevo de la pantalla de inicio (así también te llegan los avisos).</li></ol>
+    <button class="btn primary block" id="ovok">Entendido</button></div>`;
+  ov.hidden = false; ov.classList.add('claro');
+  const cerrar = () => { ov.hidden = true; ov.innerHTML = ''; ov.classList.remove('claro'); };
+  $('#ovok').onclick = cerrar; ov.onclick = e => { if (e.target === ov) cerrar(); };
+}
 const avisosPosibles = () => 'Notification' in window && 'serviceWorker' in navigator && VAPID_KEY;
 
 async function registrarToken(pedirPermiso) {
@@ -283,8 +317,9 @@ function vLogin(msg = '') {
       <label>PIN o contraseña<input id="lp" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••"></label>
       <button id="lb" class="btn primary block lg">Entrar</button>
     </div>
-    ${esIOS && !instalada ? '<p class="mut">En iPhone: tocá Compartir → "Agregar a inicio" para usarla como app y recibir avisos.</p>' : ''}
+    <button id="linst" class="btn block" ${puedeInstalar() ? '' : 'hidden'}>${I('bajar')} Instalar app en este teléfono</button>
   </div>`;
+  $('#linst').onclick = instalarApp;
   const lu = $('#lu'), lp = $('#lp');
   // las casas entran con PIN numérico; el admin y los operadores con contraseña
   lu.oninput = () => { lp.inputMode = /^casa/i.test(lu.value.trim()) || !lu.value.trim() ? 'numeric' : 'text'; };
@@ -317,9 +352,10 @@ function pintarHeader() {
   const volver = !esRaiz(location.hash);
   h.innerHTML = `<div class="hizq">${volver ? `<button id="hvol" class="hb ic" title="Volver a la pantalla anterior" aria-label="Volver">${I('atras')}</button>` : ''}
       <div class="htit"><b>${esc(cfg().nombre)}</b><small>${esc(nombreRol())}</small></div></div>
-    <div class="acc">${faltanAvisos ? `<button id="hav" class="hb" title="Activar avisos">${I('campana')}<span class="hide-sm">Avisos</span></button>` : ''}<button id="hsal" class="hb" title="Cerrar sesión">${I('salir')}<span>Cerrar sesión</span></button></div>`;
+    <div class="acc">${puedeInstalar() ? `<button id="hins" class="hb" title="Instalar la app en este dispositivo">${I('bajar')}<span class="hide-sm">Instalar app</span></button>` : ''}${faltanAvisos ? `<button id="hav" class="hb" title="Activar avisos">${I('campana')}<span class="hide-sm">Avisos</span></button>` : ''}<button id="hsal" class="hb" title="Cerrar sesión">${I('salir')}<span>Cerrar sesión</span></button></div>`;
   if ($('#hvol')) $('#hvol').onclick = volverAtras;
   if ($('#hav')) $('#hav').onclick = () => registrarToken(true);
+  if ($('#hins')) $('#hins').onclick = instalarApp;
   $('#hsal').onclick = () => { if (confirm('¿Cerrar sesión en este dispositivo?\nPara volver a entrar vas a necesitar tu usuario y PIN/contraseña.')) signOut(auth); };
 }
 const NAV_CASA = [['#/mi-casa', 'casa', 'Mi casa'], ['#/subir', 'subir', 'Subir'], ['#/avisos', 'megafono', 'Avisos'], ['#/estado', 'grafico', 'Estado'], ['#/reportes', 'documento', 'Reportes']];
@@ -778,6 +814,14 @@ function vPagoManual() {
   };
 }
 
+// CI y nombres de propietarios/inquilinos + lo aprendido del banco: colección 'titulares' (solo la ve el admin)
+function suscribirTitulares(cb) {
+  S.unsubVista.push(onSnapshot(collection(db, 'titulares'), s => { const m = {}; s.forEach(d => m[d.id] = d.data()); S.titulares = m; cb(); },
+    e => { console.warn('titulares:', e.code || e.message); S.titulares = S.titulares || {}; cb(); }));
+}
+const filaPersona = (p = {}) => `<div class="prow"><input class="pn" placeholder="Nombre y apellidos" value="${esc(p.nombre || '')}"><input class="pc" placeholder="CI" value="${esc(p.ci || '')}" style="width:120px"><button type="button" class="btn pq" title="Quitar">${I('cerrar')}</button></div>`;
+const textoClave = k => k.startsWith('CI:') ? 'CI ' + k.slice(3) : k.slice(2);
+
 function vCasas() {
   view().innerHTML = `
     <h2>Casas, PINs y deudas</h2>
@@ -821,20 +865,42 @@ function vCasas() {
   const lista = () => {
     const el = $('#clista'); if (!el) return;
     const cs = casasOrden();
-    const f = JSON.stringify(cs); if (f === firma) return; firma = f;
+    const f = JSON.stringify([cs, S.titulares || {}]); if (f === firma) return; firma = f;
     el.innerHTML = cs.length ? `<p class="mut" style="margin:0 2px 10px"><b>Deuda inicial</b> = lo que debía cada casa al momento del corte (${mesNom(cfg().inicioMes) || 'mes de inicio'}). Si tenía saldo a favor, ponelo en negativo.</p>`
       + cs.map(k => { const cu = cuenta(cfg(), k, S.comps); return `<div class="card" data-id="${esc(k.id)}">
         <div class="row"><h3 style="margin:0">${esc(k.id)}</h3>${chipDeuda(cu)}</div>
         <div class="grid2"><label>Titular<input class="ct" value="${esc(k.titular || '')}"></label>
         <label>Deuda inicial (Bs)<input class="cd" type="number" inputmode="decimal" step="0.01" value="${+k.deudaInicial || 0}"></label></div>
+        <label style="margin-bottom:4px">Propietarios / inquilinos (para reconocer sus depósitos en el banco)</label>
+        <div class="pers">${(personasDe(k.id).length ? personasDe(k.id) : [{}]).map(filaPersona).join('')}</div>
+        <button type="button" class="btn padd" style="padding:6px 10px;margin:2px 0 8px">${I('mas1')} Otra persona</button>
+        ${clavesDe(k.id).length ? `<div class="mut">Aprendido del banco (tocá ✕ si está mal):</div><div class="claves">${clavesDe(k.id).map(x => `<span class="chip neu">${esc(textoClave(x))} <button type="button" class="cq" data-k="${esc(x)}" title="Olvidar">✕</button></span>`).join('')}</div>` : ''}
         <div class="grid2"><button class="btn primary cg">Guardar</button><button class="btn cr">${I('llave')} PIN nuevo</button></div>
       </div>`; }).join('')
       : '<div class="card mut">Todavía no hay casas. Crealas con el lote de abajo.</div>';
     $$('[data-id]', el).forEach(card => {
       const id = card.dataset.id;
+      const enlazarPers = () => $$('.pq', card).forEach(b => b.onclick = () => { b.closest('.prow').remove(); if (!$('.prow', card)) $('.pers', card).insertAdjacentHTML('beforeend', filaPersona()); enlazarPers(); });
+      enlazarPers();
+      card.querySelector('.padd').onclick = () => { $('.pers', card).insertAdjacentHTML('beforeend', filaPersona()); enlazarPers(); $('.prow:last-child .pn', card).focus(); };
+      $$('.cq', card).forEach(b => b.onclick = async () => {
+        try {
+          await setDoc(doc(db, 'titulares', id), { claves: arrayRemove(b.dataset.k) }, { merge: true });
+          if ((S.casas[id]?.claves || []).includes(b.dataset.k)) await updateDoc(doc(db, 'casas', id), { claves: arrayRemove(b.dataset.k) });
+          toast('Olvidado');
+        } catch (e) { toast('Error: ' + e.message, 5000); }
+      });
       card.querySelector('.cg').onclick = async () => {
-        try { await updateDoc(doc(db, 'casas', id), { titular: card.querySelector('.ct').value.trim(), deudaInicial: r2(card.querySelector('.cd').value) }); toast(id + ' guardada'); }
-        catch (e) { toast('Error: ' + e.message, 5000); }
+        const personas = $$('.prow', card).map(r => ({ nombre: r.querySelector('.pn').value.trim().replace(/\s+/g, ' ').slice(0, 80), ci: r.querySelector('.pc').value.trim().toUpperCase().replace(/\s+/g, '').slice(0, 20) })).filter(p => p.nombre || p.ci);
+        const malCI = personas.find(p => p.ci && !soloCI(p.ci));
+        if (malCI) return toast('CI inválido: ' + malCI.ci);
+        try {
+          const viejas = S.casas[id]?.claves || [];
+          // CI y nombres van a 'titulares' (no los ven los copropietarios); se mudan ahí las claves aprendidas que estaban en la casa
+          await setDoc(doc(db, 'titulares', id), { personas, ...(viejas.length ? { claves: arrayUnion(...viejas) } : {}) }, { merge: true });
+          await updateDoc(doc(db, 'casas', id), { titular: card.querySelector('.ct').value.trim(), deudaInicial: r2(card.querySelector('.cd').value), ...(viejas.length ? { claves: deleteField() } : {}) });
+          toast(id + ' guardada');
+        } catch (e) { toast('Error: ' + e.message + (e.code === 'permission-denied' ? ' (¿publicaste las reglas nuevas?)' : ''), 6000); }
       };
       card.querySelector('.cr').onclick = async () => {
         if (!confirm(`¿Generar un PIN nuevo para ${id}? El anterior deja de funcionar y se cierra su sesión.`)) return;
@@ -843,7 +909,7 @@ function vCasas() {
       };
     });
   };
-  S.onData = lista; lista();
+  S.onData = lista; suscribirTitulares(lista); lista();
 }
 
 // ---------- usuarios operadores (solo el administrador) ----------
@@ -934,6 +1000,10 @@ function vConfig() {
       <div id="gext">${c.extras.map(x => filaExt(x, true)).join('')}</div>
       <button class="btn" id="gexta" style="margin-top:8px">+ Cuota extraordinaria</button>
     </div>
+    <div class="card"><h3>Recordatorio automático de pago</h3>
+      <label class="chk"><input type="checkbox" id="grec" ${c.recordatorio ? 'checked' : ''}> Enviar el día 1 y el día 15 de cada mes (9:00) a las casas con deuda</label>
+      <div class="mut">Llega como notificación y queda en Avisos con el saldo de cada casa. Las casas al día o con saldo a favor no lo reciben.${c.ultimoRecordatorio ? ' Último envío: ' + fFecha(c.ultimoRecordatorio) + '.' : ''}</div>
+    </div>
     <div class="card"><h3>Categorías de gasto</h3>
       <textarea id="gcat" style="width:100%" rows="7">${esc(c.categorias.join('\n'))}</textarea>
       <div class="mut">Una por línea.</div>
@@ -983,7 +1053,7 @@ function vConfig() {
     if (!inicioMes) return toast('Poné el mes de inicio');
     if (!expensas.length) return toast('Cargá al menos un valor de expensa');
     try {
-      await setDoc(doc(db, 'config', 'general'), { nombre: $('#gn').value.trim() || NOMBRE, inicioMes, saldoInicial: r2($('#gs').value), expensas, extras, categorias: categorias.length ? categorias : CATS }, { merge: true });
+      await setDoc(doc(db, 'config', 'general'), { nombre: $('#gn').value.trim() || NOMBRE, inicioMes, saldoInicial: r2($('#gs').value), expensas, extras, categorias: categorias.length ? categorias : CATS, recordatorio: $('#grec').checked }, { merge: true });
       toast('Configuración guardada');
       $$('#gext .xest').forEach(e => { e.textContent = '✓ Guardada'; e.style.color = ''; });
     } catch (e) { toast('Error: ' + e.message, 5000); }
@@ -1021,21 +1091,62 @@ function desvincularBanco(bancoId) {
   if (!bancoId) return;
   updateDoc(doc(db, 'banco', bancoId), { estado: 'pendiente', tipoVinc: '', vincId: '', casaId: '' }).catch(() => {});
 }
+// --- identificar la casa de un depósito ---
+// CI: solo los dígitos, sin ceros adelante ni la extensión (3864088SC → 3864088, 03897702 → 3897702)
+const soloCI = s => { const d = String(s ?? '').replace(/\D/g, '').replace(/^0+/, ''); return d.length >= 5 ? d : ''; };
+const NO_NOMBRE = new Set(['DE', 'DEL', 'LA', 'LAS', 'LOS', 'Y', 'VDA', 'VIUDA', 'SRL', 'SA']);
+const tokensNombre = s => normTxt(s).split(' ').filter(t => t && !/\d/.test(t) && !NO_NOMBRE.has(t));
+function casiIgual(a, b) {  // distancia de edición ≤ 1 (p. ej. PENALOZA / PEALOZA cuando el banco pierde la Ñ)
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, dif = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++dif > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return dif + (a.length - i) + (b.length - j) <= 1;
+}
+const tokenParecido = (t, b) => t === b
+  || (b.length >= 3 && t.startsWith(b)) || (t.length >= 3 && b.startsWith(t))   // nombres cortados por el banco
+  || (b.length === 1 && t.startsWith(b))                                           // inicial (QUIROZ C ALBERTO)
+  || (t.length >= 5 && b.length >= 5 && casiIgual(t, b));
+// cuántas palabras del nombre registrado aparecen en el nombre del banco (en cualquier orden); 0 si no alcanza
+function puntajeNombre(registrado, banco) {
+  const rt = tokensNombre(registrado).filter(t => t.length >= 2), bt = tokensNombre(banco);
+  if (rt.length < 2 || !bt.length) return 0;
+  const usados = new Set(); let n = 0;
+  for (const t of rt) { const k = bt.findIndex((b, i) => !usados.has(i) && tokenParecido(t, b)); if (k >= 0) { usados.add(k); n++; } }
+  return n >= 2 && n >= Math.ceil(rt.length * 0.6) ? n : 0;
+}
+const personasDe = id => S.titulares?.[id]?.personas || [];
+const clavesDe = id => [...new Set([...(S.titulares?.[id]?.claves || []), ...(S.casas[id]?.claves || [])])];
 function clavesMov(m) {
-  const k = [];
-  if (m.doc && m.doc !== '0') k.push('CI:' + normTxt(m.doc));
+  const k = [], ci = soloCI(m.doc);
+  if (ci) k.push('CI:' + ci);
   if (m.nombre) k.push('N:' + normTxt(m.nombre));
   return k;
 }
-function casaSugerida(m) {
-  const casas = Object.values(S.casas);
-  for (const k of clavesMov(m)) { const c = casas.find(x => (x.claves || []).includes(k)); if (c) return c.id; }
-  const texto = normTxt((m.desc || '') + ' ' + (m.glosa || ''));
-  for (const c of casas) for (const k of (c.claves || [])) if (k.startsWith('N:') && k.length > 10 && texto.includes(k.slice(2))) return c.id;
-  const r = texto.match(/\bCASA ?(\d{1,3})\b/);
-  if (r && S.casas['CASA' + (+r[1])]) return 'CASA' + (+r[1]);
-  return '';
+// Orden: 1) número de casa en la glosa/descripción  2) CI registrado  3) nombre registrado  4) lo aprendido de conciliaciones anteriores
+function sugerencia(m) {
+  const casas = casasOrden();
+  const texto = normTxt((m.glosa || '') + ' ' + (m.desc || ''));
+  const r = texto.match(/\bCASA ?(?:N |NRO |NO )?(\d{1,3})\b/);
+  if (r && S.casas['CASA' + (+r[1])]) return { id: 'CASA' + (+r[1]), por: 'glosa "' + r[0] + '"' };
+  const ci = soloCI(m.doc);
+  if (ci) {
+    const c = casas.filter(k => personasDe(k.id).some(p => soloCI(p.ci) === ci));
+    if (c.length === 1) return { id: c[0].id, por: 'CI ' + m.doc };
+  }
+  if (m.nombre) {
+    const pts = casas.map(k => ({ id: k.id, n: Math.max(0, ...personasDe(k.id).map(p => puntajeNombre(p.nombre, m.nombre)), puntajeNombre(k.titular, m.nombre)) })).filter(x => x.n).sort((a, b) => b.n - a.n);
+    if (pts.length && (pts.length === 1 || pts[0].n > pts[1].n)) return { id: pts[0].id, por: 'nombre' };
+  }
+  const ks = clavesMov(m);
+  const ap = casas.filter(k => clavesDe(k.id).some(x => ks.includes(x) || (x.startsWith('CI:') && ci && soloCI(x.slice(3)) === ci)));
+  if (ap.length === 1) return { id: ap[0].id, por: 'conciliaciones anteriores' };
+  return { id: '', por: '' };
 }
+const casaSugerida = m => sugerencia(m).id;
 const benefKey = m => (m.doc && m.doc !== '0') ? 'CI:' + normTxt(m.doc) : 'N:' + normTxt(m.nombre || '');
 const catSugerida = m => (cfg().benef || []).find(b => b.k === benefKey(m))?.cat || '';
 
@@ -1166,7 +1277,10 @@ async function panelDescartar() {
         else if (e.bancoId || e.estado === 'conciliado') ops.push(['upd', doc(db, 'egresos', e.id), { bancoId: '', ...(e.estado === 'conciliado' ? { estado: 'registrado' } : {}) }]);
       });
       const olvidar = $('#dolv').checked;
-      if (olvidar) Object.values(S.casas).filter(k => k.claves?.length).forEach(k => ops.push(['upd', doc(db, 'casas', k.id), { claves: [] }]));
+      if (olvidar) {
+        Object.values(S.casas).filter(k => k.claves?.length).forEach(k => ops.push(['upd', doc(db, 'casas', k.id), { claves: [] }]));
+        Object.entries(S.titulares || {}).filter(([, t]) => t.claves?.length).forEach(([id]) => ops.push(['upd', doc(db, 'titulares', id), { claves: [] }]));
+      }
       ops.push(['upd', doc(db, 'config', 'general'), { banco: deleteField(), ...(olvidar ? { benef: [] } : {}) }]);
       for (let i = 0; i < ops.length; i += 400) {
         const wb = writeBatch(db);
@@ -1203,6 +1317,7 @@ function vBanco() {
     z.querySelector('.drop-t').textContent = 'Subir extracto del banco';
   };
   S.unsubVista.push(onSnapshot(collection(db, 'banco'), s => { S.banco = s.docs.map(d => ({ id: d.id, ...d.data() })); pintarBanco(); }));
+  suscribirTitulares(pintarBanco);
   S.onData = pintarBanco;
 }
 
@@ -1246,12 +1361,13 @@ function pintarBanco() {
     return `<option value="">Expensas</option>` + debe.map(x => `<option value="${esc(claveExtra(x))}">${esc(x.detalle || 'Cuota extraordinaria')} · ${fmt(x.monto)}</option>`).join('');
   };
   cont.innerHTML = `<h3 style="margin:4px 2px 10px">Por resolver (${pend.length})</h3>`
-    + (pend.map(m => m.credito > 0 ? `
+    + (pend.map(m => { const sg = m.credito > 0 ? sugerencia(m) : null; return m.credito > 0 ? `
       <div class="card" data-m="${esc(m.id)}">
         <div class="row"><b style="color:var(--ok);font-size:18px">+ ${fmt(m.credito)}</b><span class="mut">${fFecha(m.fecha)} ${esc(m.hora || '')}</span></div>
         <div><b>${esc(m.nombre || '')}</b></div><div class="mut">${esc(m.glosa || m.desc)}</div>
-        <div class="grid2"><label>Casa<select class="bc">${casasOpts(casaSugerida(m))}</select></label>
-        <label>Concepto (si es nuevo)<select class="bx">${conceptoOpts(casaSugerida(m))}</select></label></div>
+        <div class="grid2"><label>Casa<select class="bc">${casasOpts(sg.id)}</select></label>
+        <label>Concepto (si es nuevo)<select class="bx">${conceptoOpts(sg.id)}</select></label></div>
+        ${sg.id ? `<div class="mut" style="margin-top:-4px">Sugerida por ${esc(sg.por)}</div>` : `<div class="mut" style="margin-top:-4px">${m.doc && m.doc !== '0' ? 'CI ' + esc(m.doc) + ' · ' : ''}sin casa identificada: cargá el CI o el nombre en Casas para la próxima</div>`}
         <label>Pago<select class="bp"></select></label>
         <div class="grid2"><button class="btn primary bok">Conciliar</button><button class="btn bign">Ignorar</button></div>
       </div>` : `
@@ -1262,7 +1378,7 @@ function pintarBanco() {
         <div class="grid2"><label>Categoría<select class="bcat">${c.categorias.map(k => `<option ${k === catSugerida(m) ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
         <label>Detalle<input class="bdet" value="${esc(m.nombre || '')}"></label></div>
         <div class="grid2"><button class="btn primary bok">Conciliar</button><button class="btn bign">Ignorar</button></div>
-      </div>`).join('') || '<div class="card mut">Nada pendiente ✓</div>')
+      </div>`; }).join('') || '<div class="card mut">Nada pendiente ✓</div>')
     + (hechos.length ? `<details class="card"><summary style="color:var(--pri)">Conciliados e ignorados (${hechos.length})</summary><div class="list">
       ${hechos.map(m => `<div class="it"><span>${fFecha(m.fecha)} · ${esc(m.nombre || m.desc.slice(0, 40))}<br><span class="mut">${m.estado === 'ignorado' ? 'Ignorado' + (m.motivo ? ': ' + esc(m.motivo) : '') : (m.casaId ? esc(m.casaId) : m.tipoVinc === 'egreso' ? 'Gasto' : 'Conciliado')}</span></span>
         <span style="text-align:right"><b>${m.credito ? '+' + fmt(m.credito) : '−' + fmt(m.debito)}</b><br><button class="btn" data-des="${esc(m.id)}" style="padding:4px 8px;margin-top:4px">${I('deshacer')} Deshacer</button></span></div>`).join('')}</div></details>` : '');
@@ -1303,7 +1419,8 @@ function pintarBanco() {
             b.update(doc(db, 'comprobantes', pid), { estado: 'conciliado', bancoId: m.id });
             await b.commit();
           }
-          const ks = clavesMov(m); if (ks.length) updateDoc(doc(db, 'casas', casa), { claves: arrayUnion(...ks) }).catch(() => {});
+          // aprende el CI / nombre del depositante para la próxima (se guarda en titulares, que solo ve el admin)
+          const ks = clavesMov(m); if (ks.length) setDoc(doc(db, 'titulares', casa), { claves: arrayUnion(...ks) }, { merge: true }).catch(() => {});
           toast('Conciliado con ' + casa);
         } catch (e) { ev.target.disabled = false; toast('Error: ' + e.message, 5000); }
       };
@@ -1359,7 +1476,10 @@ function vAvisos() {
       <div class="row"><h3 style="margin:0">${esc(a.titulo)}</h3>${avisoMs(a) > visto ? '<span class="chip ok">Nuevo</span>' : ''}</div>
       <div class="mut" style="margin:2px 0 8px">${fTs(a.creado)}${a.editado ? ' · editado' : ''}</div>
       <div style="white-space:pre-wrap">${esc(a.texto)}</div>
+      ${a.detalle?.[S.perfil.casaId] ? `<div class="aviso bad" style="margin:10px 0 0">Saldo pendiente de ${esc(S.perfil.casaId)} al ${fTs(a.creado).split(' ')[0]}: <b>${fmt(a.detalle[S.perfil.casaId].deuda)} Bs</b>${a.detalle[S.perfil.casaId].meses > 1 ? ' (' + a.detalle[S.perfil.casaId].meses + ' meses)' : ''}</div>` : ''}
+      ${a.informe ? botonesInforme(a.id) : ''}
     </div>`).join('') || '<div class="card mut">No hay avisos.</div>');
+  enlazarInformes(view());
   // marcar como leídos (se sincroniza entre dispositivos)
   const ult = lista.length ? avisoMs(lista[0]) : 0;
   if (ult > visto) {
@@ -1431,10 +1551,12 @@ function vAvisosAdmin() {
     const items = [...S.avisos].sort((a, b) => avisoMs(b) - avisoMs(a));
     el.innerHTML = items.map(a => `<div class="card" data-a="${a.id}">
         <div class="row"><b>${esc(a.titulo)}</b><span class="mut">${fTs(a.creado)}</span></div>
-        <div class="mut" style="margin:2px 0 6px">Para: ${esc(destTxt(a))}${a.editado ? ' · editado' : ''}</div>
+        <div class="mut" style="margin:2px 0 6px">Para: ${esc(destTxt(a))}${a.automatico ? ' · automático' : ''}${a.editado ? ' · editado' : ''}</div>
         <div style="white-space:pre-wrap">${esc(a.texto)}</div>
+        ${a.informe ? botonesInforme(a.id) : ''}${a.detalle ? `<div class="mut" style="margin-top:6px">${Object.entries(a.detalle).map(([k, v]) => esc(k) + ': ' + fmt(v.deuda)).join(' · ')}</div>` : ''}
         <div class="grid2" style="margin-top:10px"><button class="btn aed">Editar</button><button class="btn abo" style="color:var(--bad)">Borrar</button></div>
       </div>`).join('') || '<div class="card mut">Todavía no enviaste avisos.</div>';
+    enlazarInformes(el);
     $$('[data-a]', el).forEach(card => {
       const a = S.avisos.find(x => x.id === card.dataset.a); if (!a) return;
       card.querySelector('.aed').onclick = () => {
@@ -1458,6 +1580,7 @@ function vReportes() {
   const miCasa = !isStaff() ? S.perfil.casaId : '';
   view().innerHTML = `
     <h2 class="no-print">Reportes</h2>
+    <div id="rinf" class="no-print"></div>
     <div class="card no-print">
       <label>Reporte<select id="rt">${TIPOS_REP.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
       <div class="grid2" id="rfechas"><label>Desde<input id="rd" type="date" value="${mesActual()}-01"></label><label>Hasta<input id="rh" type="date" value="${hoy()}"></label></div>
@@ -1472,6 +1595,129 @@ function vReportes() {
   $('#rg').onclick = () => { R = armarReporte($('#rt').value, $('#rd').value, $('#rh').value, $('#rc').value); pintarReporte(R); $('#rx').disabled = $('#rp').disabled = false; };
   $('#rx').onclick = () => R && exportarExcel(R);
   $('#rp').onclick = () => window.print();
+  panelInformes();
+}
+
+// ---------- informe mensual (PDF) ----------
+const informesPublicados = () => S.avisos.filter(a => a.informe?.mes).sort((a, b) => b.informe.mes.localeCompare(a.informe.mes));
+const puedeCompartirPdf = () => { try { return !!navigator.canShare?.({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] }); } catch (e) { return false; } };
+const botonesInforme = avisoId => `<div class="grid2" style="margin-top:10px"><button class="btn primary" data-inf="${esc(avisoId)}">${I('bajar')} Descargar PDF</button>${puedeCompartirPdf() ? `<button class="btn" data-infc="${esc(avisoId)}">${I('enviar')} Compartir</button>` : ''}</div>`;
+function enlazarInformes(raiz) {
+  const de = id => S.avisos.find(a => a.id === id)?.informe;
+  $$('[data-inf]', raiz).forEach(b => b.onclick = () => { const D = de(b.dataset.inf); if (D) bajarInforme(D, false, b); });
+  $$('[data-infc]', raiz).forEach(b => b.onclick = () => { const D = de(b.dataset.infc); if (D) bajarInforme(D, true, b); });
+}
+async function bajarInforme(D, compartir, btn) {
+  const txt = btn?.innerHTML; if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
+  try {
+    const pdf = await pdfInforme(D), nombre = nombreArchivo(D);
+    if (compartir) {
+      const f = new File([pdf.output('blob')], nombre, { type: 'application/pdf' });
+      await navigator.share({ files: [f], title: 'Informe de ' + mesLargo(D.mes) }).catch(e => { if (e.name !== 'AbortError') throw e; });
+    } else pdf.save(nombre);
+  } catch (e) { toast('No se pudo generar el PDF: ' + e.message, 5000); }
+  if (btn) { btn.disabled = false; btn.innerHTML = txt; }
+}
+
+// Foto de los números del mes: es lo que se guarda al publicar y con lo que se arma el PDF
+function armarInforme(mes) {
+  const c = cfg(), ini = mes + '-01', fin = mes + '-31';
+  const enMes = f => (f || '').startsWith(mes), antes = f => (f || '') < ini;
+  const saldoInicial = r2((+c.saldoInicial || 0) + suma(aprobados(S.comps).filter(x => antes(x.fecha))) - suma(vigentes(S.egresos).filter(x => antes(x.fecha))));
+  const ing = aprobados(S.comps).filter(x => enMes(x.fecha));
+  const claves = new Set((c.extras || []).map(claveExtra));
+  const ingresos = {
+    expensas: suma(ing.filter(x => !x.aplicaA)),
+    extras: suma(ing.filter(x => x.aplicaA && claves.has(x.aplicaA))),
+    otros: suma(ing.filter(x => x.aplicaA && !claves.has(x.aplicaA))),
+    total: suma(ing)
+  };
+  const egr = vigentes(S.egresos).filter(x => enMes(x.fecha)).sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || tsMs(a) - tsMs(b));
+  const tg = suma(egr), map = {};
+  egr.forEach(e => { const k = e.categoria || 'Sin categoría'; map[k] = r2((map[k] || 0) + (+e.monto || 0)); });
+  const gastos = {
+    total: tg,
+    cats: Object.entries(map).sort((a, b) => b[1] - a[1]).map(([cat, monto]) => ({ cat, monto, pct: tg ? r2(monto * 100 / tg) : 0 })),
+    detalle: egr.map(e => ({ fecha: e.fecha, cat: e.categoria || '', detalle: String(e.detalle || '').slice(0, 90), monto: r2(e.monto) }))
+  };
+  // deuda de cada casa al cierre del mes: cargos hasta ese mes y pagos con fecha hasta fin de mes
+  const compsHasta = S.comps.filter(x => (x.fecha || '') <= fin);
+  const resto = (cu, extra) => r2(cu.impagos.filter(x => (x.tipo === 'extra') === extra).reduce((s, x) => s + x.monto - x.pagado, 0));
+  const casas = casasOrden().map(k => { const cu = cuenta(c, k, compsHasta, mes); return { id: k.id, meses: cu.mesesAdeudados, deudaExp: resto(cu, false), deudaExtra: resto(cu, true), total: r2(cu.deuda) }; });
+  const totCasas = { deudaExp: suma(casas, 'deudaExp'), deudaExtra: suma(casas, 'deudaExtra'), total: r2(casas.reduce((s, x) => s + Math.max(0, x.total), 0)) };
+  const cb = c.banco;
+  const banco = cb ? { fecha: cb.fecha, saldo: cb.saldo, conciliado: Math.abs(r2(cb.saldo - saldo(cb.fecha))) < 0.01 } : null;
+  return { v: 1, mes, nombre: c.nombre, emitido: hoy(), saldoInicial, ingresos, gastos, saldoFinal: r2(saldoInicial + ingresos.total - tg), casas, totCasas, banco };
+}
+
+async function verPaginasPdf(pdf, cont) {
+  const lib = await cargarPdfJs();
+  const doc = await lib.getDocument({ data: pdf.output('arraybuffer') }).promise;
+  cont.innerHTML = '';
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const vp = page.getViewport({ scale: 2 });
+    const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height; cv.className = 'pagina-pdf';
+    await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+    cv.title = 'Tocá para ampliar'; cv.onclick = () => verGrande(cv.toDataURL('image/jpeg', 0.92));
+    cont.appendChild(cv);
+  }
+}
+
+function panelInformes() {
+  const box = $('#rinf'); if (!box) return;
+  const mesAnt = addMes(mesActual(), -1);
+  box.innerHTML = `<div class="card"><h3>Informes mensuales</h3>
+      <div class="list" id="rinflista"></div>
+      ${isAdmin() ? `<div style="border-top:1px solid var(--bd);margin-top:10px;padding-top:6px">
+        <div class="grid2" style="align-items:end"><label>Mes del informe<input id="imes" type="month" value="${mesAnt}" max="${mesActual()}"></label>
+        <button id="iprev" class="btn primary" style="margin:8px 0">${I('ojo')} Vista previa</button></div>
+        <div id="iprevbox"></div></div>` : ''}
+    </div>`;
+  // la lista se actualiza sola cuando se publica un informe (sin tocar la vista previa)
+  let firma = '';
+  const lista = () => {
+    const el = $('#rinflista'); if (!el) return;
+    const pub = informesPublicados();
+    const f = JSON.stringify(pub.map(a => [a.id, a.informe.mes, a.editado ? 1 : 0, a.creado ? 1 : 0])); if (f === firma) return; firma = f;
+    el.innerHTML = pub.map(a => `<div class="it"><span>${I('documento', 'mut')} Informe de ${esc(mesLargo(a.informe.mes))}<br><span class="mut">Publicado ${fTs(a.creado)}${a.editado ? ' · actualizado' : ''}</span></span>
+        <span style="display:flex;gap:6px"><button class="btn" data-inf="${esc(a.id)}" title="Descargar PDF">${I('bajar')}</button>${puedeCompartirPdf() ? `<button class="btn" data-infc="${esc(a.id)}" title="Compartir">${I('enviar')}</button>` : ''}</span></div>`).join('') || '<div class="mut">Todavía no se publicó ningún informe.</div>';
+    enlazarInformes(el);
+  };
+  S.onData = lista; lista();
+  if (!isAdmin()) return;
+  $('#iprev').onclick = async () => {
+    const mes = $('#imes').value; if (!mes) return toast('Elegí el mes');
+    if (mes > mesActual()) return toast('Ese mes todavía no empezó');
+    const pb = $('#iprevbox'), D = armarInforme(mes);
+    const pend = S.comps.filter(x => x.estado === 'pendiente').length;
+    const ya = informesPublicados().find(a => a.informe.mes === mes);
+    pb.innerHTML = `${mes === mesActual() ? '<div class="aviso">El mes todavía no terminó: el informe va a quedar con los datos de hoy.</div>' : ''}
+      ${pend ? `<div class="aviso">Hay ${pend} comprobante(s) sin aprobar: no entran en el informe hasta que los apruebes.</div>` : ''}
+      ${D.banco && !D.banco.conciliado ? `<div class="aviso">El saldo no cuadra con el último extracto del banco (${fFecha(D.banco.fecha)}). El pie del informe va a decir: "${esc(textoBanco(D.banco))}"</div>` : ''}
+      ${ya ? `<div class="aviso">Ya publicaste el informe de ${esc(mesLargo(mes))}. Si publicás de nuevo, se reemplaza.</div>` : ''}
+      <div id="ipags" class="paginas"><div class="mut">Generando vista previa…</div></div>
+      <div class="grid2" style="margin-top:10px"><button id="ibaj" class="btn">${I('bajar')} Descargar</button><button id="ipub" class="btn primary">${I('megafono')} Publicar</button></div>
+      <p class="mut">Publicar guarda estos números, avisa a todas las casas con una notificación y deja el informe en Avisos con el botón "Descargar PDF".</p>`;
+    try { await verPaginasPdf(await pdfInforme(D), $('#ipags')); }
+    catch (e) { $('#ipags').innerHTML = `<div class="aviso bad">No se pudo generar la vista previa: ${esc(e.message)}</div>`; }
+    $('#ibaj').onclick = e => bajarInforme(D, false, e.currentTarget);
+    $('#ipub').onclick = async e => {
+      const b = e.currentTarget;
+      if (!confirm(`¿Publicar el informe de ${mesLargo(mes)} y notificar a todas las casas?`)) return;
+      b.disabled = true;
+      try {
+        const titulo = 'Informe de ' + mesLargo(mes);
+        const texto = `Ya está disponible el informe financiero de ${mesLargo(mes)}: saldo, ingresos, gastos y estado de cuenta por casa.`;
+        let id;
+        if (ya) { id = ya.id; await updateDoc(doc(db, 'avisos', id), { titulo, texto, informe: D, editado: serverTimestamp() }); }
+        else id = (await addDoc(collection(db, 'avisos'), { titulo, texto, todas: true, casas: [], tipo: 'informe', informe: D, creado: serverTimestamp() })).id;
+        notificar('aviso', id);
+        toast('Informe publicado y notificado', 4000);
+        $('#iprevbox').innerHTML = '';
+      } catch (err) { b.disabled = false; toast('Error: ' + err.message, 5000); }
+    };
+  };
 }
 
 function armarReporte(tipo, d, h, casaId) {

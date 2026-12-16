@@ -112,3 +112,15 @@ details summary{cursor:pointer;color:var(--bad);margin-top:12px}
 .login h1{margin-top:6px}
 .chk{display:flex;gap:8px;align-items:flex-start;color:var(--tx);font-size:14px;margin:6px 0}
 .chk input{width:auto;margin:2px 0 0;display:inline-block}
+.prow{display:flex;gap:6px;margin-bottom:6px}
+.prow .pn{flex:1;min-width:0}
+.prow .pq{padding:6px 8px;color:var(--mut)}
+.claves{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}
+.claves .chip{font-weight:500}
+.claves .cq{border:0;background:none;color:var(--bad);cursor:pointer;padding:0 0 0 4px;font-size:12px}
+.overlay.claro{background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px}
+.modal{background:#fff;border-radius:14px;padding:16px 18px;max-width:420px;width:100%;color:var(--tx)}
+.modal ol{padding-left:20px;margin:8px 0 14px}
+.modal li{margin:6px 0}
+.paginas{display:flex;flex-direction:column;gap:10px}
+.pagina-pdf{width:100%;height:auto;border:1px solid var(--bd);border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.08);background:#fff}
