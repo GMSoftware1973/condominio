@@ -17,10 +17,10 @@ netlify.toml, package.json
    - Firestore Database → Crear base de datos (modo producción) → pestaña Reglas → pegar `firestore.rules` → Publicar.
 2. **Config web**: Configuración del proyecto → Tus apps → Web (`</>`) → copiar el objeto a `public/config.js` (`firebaseConfig`).
 3. **Clave push**: Configuración del proyecto → Cloud Messaging → Certificados push web → Generar par de claves → copiar la clave pública a `VAPID_KEY` en `public/config.js`.
-4. **Cuenta de servicio**: Configuración del proyecto → Cuentas de servicio → Generar nueva clave privada (JSON). En Netlify → Site configuration → Environment variables (alcance: Functions):
-   - `FB_PROJECT_ID` = project_id
-   - `FB_CLIENT_EMAIL` = client_email
-   - `FB_PRIVATE_KEY` = private_key (pegado tal cual, con los `\n`)
+4. **Cuenta de servicio**: Configuración del proyecto → Cuentas de servicio → Generar nueva clave privada (JSON). En Netlify → Site configuration → Environment variables, una sola variable:
+   - `FB_SERVICE_ACCOUNT` = el contenido **completo** del archivo JSON (abrirlo con el Bloc de notas, Ctrl+A, Ctrl+C, pegar). Marcarla como secreta.
+   - (Alternativa: `FB_PROJECT_ID`, `FB_CLIENT_EMAIL`, `FB_PRIVATE_KEY` por separado.)
+   - No subir ese JSON al repo.
 5. **Usuario administrador** (una sola vez, en la consola de Firebase):
    - Authentication → Agregar usuario: `admin@condominio.local` + contraseña (mín. 6 caracteres). Copiar el UID.
    - Firestore → Iniciar colección `usuarios` → ID del documento = ese UID → campo `rol` (string) = `admin`.

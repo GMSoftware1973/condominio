@@ -9,13 +9,20 @@ const SUFIJO_PIN = '#cdm';
 
 function init() {
   if (!admin.apps.length) {
-    admin.initializeApp({
-      credential: admin.credential.cert({
+    // Opción simple: FB_SERVICE_ACCOUNT = contenido completo del JSON de la cuenta de servicio.
+    // Alternativa: FB_PROJECT_ID + FB_CLIENT_EMAIL + FB_PRIVATE_KEY por separado.
+    let cred;
+    if (process.env.FB_SERVICE_ACCOUNT) {
+      const sa = JSON.parse(process.env.FB_SERVICE_ACCOUNT);
+      cred = { projectId: sa.project_id, clientEmail: sa.client_email, privateKey: sa.private_key };
+    } else {
+      cred = {
         projectId: process.env.FB_PROJECT_ID,
         clientEmail: process.env.FB_CLIENT_EMAIL,
         privateKey: (process.env.FB_PRIVATE_KEY || '').replace(/\\n/g, '\n')
-      })
-    });
+      };
+    }
+    admin.initializeApp({ credential: admin.credential.cert(cred) });
   }
 }
 const json = (code, obj) => ({ statusCode: code, headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj) });
