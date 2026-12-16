@@ -129,12 +129,25 @@ async function notificar(db, yo, esAdmin, b) {
     });
   }
 
+  if (b.tipo === 'gastoAnulado') {
+    const e = (await db.doc('egresos/' + id).get()).data();
+    if (!e) throw new ErrorUsuario('No existe');
+    const saldo = Number(b.saldo);
+    return enviar(db, q => q.where('rol', '==', 'casa'), {
+      title: `Gasto anulado: ${e.categoria} – ${fmt(e.monto)} Bs`,
+      body: (e.motivo ? 'Motivo: ' + e.motivo + '. ' : '') + (Number.isFinite(saldo) ? `Saldo teórico: ${fmt(saldo)} Bs` : ''),
+      url: '/#/egreso/' + id, tag: 'gasto-' + id
+    });
+  }
+
   if (b.tipo === 'resolucion') {
     const c = (await db.doc('comprobantes/' + id).get()).data();
     if (!c) throw new ErrorUsuario('No existe');
     const msg = c.estado === 'rechazado'
       ? { title: 'Comprobante rechazado', body: c.motivo || 'Revisalo y volvé a enviarlo', url: '/#/subir/rechazo/' + id }
-      : { title: 'Pago aprobado ✓', body: `${fmt(c.monto)} Bs acreditados a ${c.casaId}`, url: '/#/mi-casa' };
+      : c.estado === 'anulado'
+        ? { title: 'Pago anulado', body: `${fmt(c.monto)} Bs de ${c.casaId}. ${c.motivo ? 'Motivo: ' + c.motivo : ''}`, url: '/#/mi-casa' }
+        : { title: 'Pago aprobado ✓', body: `${fmt(c.monto)} Bs acreditados a ${c.casaId}`, url: '/#/mi-casa' };
     return enviar(db, q => q.where('casaId', '==', c.casaId), { ...msg, tag: 'res-' + id });
   }
 

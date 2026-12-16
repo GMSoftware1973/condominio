@@ -1,19 +1,19 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
-  getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc,
+  getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc, writeBatch,
   onSnapshot, query, where, limit, serverTimestamp, arrayUnion
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { getMessaging, getToken, isSupported } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js';
 import { firebaseConfig, VAPID_KEY, NOMBRE, DOMINIO, SUFIJO_PIN } from './config.js';
-import { hoy, mesActual, addMes, mesNom, fmt, fFecha, r2, expensaDe, aprobados, suma, cuenta, saldoTeorico } from './calc.js';
+import { hoy, mesActual, addMes, mesNom, fmt, fFecha, r2, expensaDe, aprobados, vigentes, suma, cuenta, saldoTeorico, claveExtra } from './calc.js';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
 const CATS = ['Seguridad', 'Jardinero', 'Piscinero', 'Luz', 'Agua', 'Mantenimiento', 'Otros'];
-const S = { user: null, perfil: null, cfg: null, cfgExiste: false, casas: {}, comps: [], egresos: [], unsub: [], ready: false, live: false, onData: null, shared: null, imgs: {} };
+const S = { unsubVista: [], user: null, perfil: null, cfg: null, cfgExiste: false, casas: {}, comps: [], egresos: [], unsub: [], ready: false, live: false, onData: null, shared: null, imgs: {} };
 
 // ---------- utilidades ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -35,7 +35,7 @@ const casasOrden = () => Object.values(S.casas).sort((a, b) => (a.orden ?? 999) 
 const expensaHoy = () => expensaDe(cfg(), mesActual());
 const cuentaDe = id => S.casas[id] ? cuenta(cfg(), S.casas[id], S.comps) : null;
 const saldo = hasta => saldoTeorico(cfg(), S.comps, S.egresos, hasta);
-const ESTADOS = { pendiente: ['warn', 'Pendiente'], aprobado: ['ok', 'Aprobado'], rechazado: ['bad', 'Rechazado'], conciliado: ['ok', 'Conciliado'] };
+const ESTADOS = { pendiente: ['warn', 'Pendiente'], aprobado: ['ok', 'Aprobado'], rechazado: ['bad', 'Rechazado'], conciliado: ['ok', 'Conciliado'], anulado: ['neu', 'Anulado'], registrado: ['ok', 'Registrado'] };
 const chipEstado = e => { const [c, t] = ESTADOS[e] || ['neu', e]; return `<span class="chip ${c}">${t}</span>`; };
 function chipDeuda(cu) {
   if (!cu) return '';
@@ -52,7 +52,9 @@ function normCfg(d) {
     saldoInicial: +d.saldoInicial || 0,
     expensas: d.expensas?.length ? d.expensas : [{ desde: d.inicioMes || mesActual(), monto: 550 }],
     extras: d.extras || [],
-    categorias: d.categorias?.length ? d.categorias : CATS
+    categorias: d.categorias?.length ? d.categorias : CATS,
+    banco: d.banco || null,
+    benef: d.benef || []
   };
 }
 
@@ -146,6 +148,32 @@ async function verImagenId(imgId) {
   let data = S.imgs[imgId];
   if (!data) { const s = await getDoc(doc(db, 'imagenes', imgId)); data = s.exists() ? s.data().data : ''; if (data) S.imgs[imgId] = data; }
   data ? verGrande(data) : toast('Imagen no disponible');
+}
+
+// Zona grande para elegir/sacar foto del comprobante
+function zonaArchivo(id, titulo, sub) {
+  return `<label class="drop" id="${id}" data-t="${esc(titulo)}" data-s="${esc(sub)}">
+    <input type="file" accept="image/*,application/pdf" hidden>
+    <div class="drop-ic">📷</div><div class="drop-t">${esc(titulo)}</div><div class="drop-s">${esc(sub)}</div><div class="drop-prev"></div></label>`;
+}
+function enlazarZona(id, onCambio) {
+  const z = $('#' + id), inp = z.querySelector('input');
+  const t = z.querySelector('.drop-t'), s = z.querySelector('.drop-s'), pv = z.querySelector('.drop-prev'), ic = z.querySelector('.drop-ic');
+  let P = null;
+  const poner = (icono, tt, ss) => { ic.textContent = icono; t.textContent = tt; s.textContent = ss; };
+  const cargar = async f => {
+    P = null; z.classList.remove('lleno', 'error'); pv.innerHTML = ''; poner('⏳', 'Procesando…', ''); onCambio && onCambio(null);
+    try {
+      P = await procesarArchivo(f);
+      z.classList.add('lleno'); pv.innerHTML = `<img src="${P.dataUrl}">`; poner('✅', 'Comprobante listo', 'Tocá para cambiarlo');
+    } catch (e) { P = null; z.classList.add('error'); poner('⚠️', 'No se pudo leer el archivo', e.message); }
+    onCambio && onCambio(P);
+  };
+  inp.onchange = e => { const f = e.target.files[0]; inp.value = ''; if (f) cargar(f); };
+  return {
+    get: () => P, cargar,
+    reset: () => { P = null; pv.innerHTML = ''; z.classList.remove('lleno', 'error'); poner('📷', z.dataset.t, z.dataset.s); onCambio && onCambio(null); }
+  };
 }
 
 // ---------- service worker, compartir y notificaciones ----------
@@ -288,7 +316,7 @@ function pintarNav() {
   const pend = S.comps.filter(c => c.estado === 'pendiente').length;
   const h = location.hash;
   n.innerHTML = (isAdmin() ? NAV_ADMIN : NAV_CASA).map(([href, ic, t]) => {
-    const on = h.startsWith(href) || (href === '#/admin/pendientes' && h.startsWith('#/admin/pendiente/')) || (href === '#/admin/mas' && /#\/admin\/(casas|pago|config)/.test(h));
+    const on = h.startsWith(href) || (href === '#/admin/pendientes' && h.startsWith('#/admin/pendiente/')) || (href === '#/admin/mas' && /#\/admin\/(casas|pago|pagos|banco|config)/.test(h));
     const badge = href === '#/admin/pendientes' && pend ? `<i>${pend}</i>` : '';
     return `<a href="${href}" class="${on ? 'on' : ''}"><span>${ic}</span>${t}${badge}</a>`;
   }).join('');
@@ -307,6 +335,8 @@ const RUTAS = [
   [/^#\/admin\/mas$/, vMas, false, 'admin'],
   [/^#\/admin\/casas$/, vCasas, false, 'admin'],
   [/^#\/admin\/pago$/, vPagoManual, false, 'admin'],
+  [/^#\/admin\/pagos$/, vPagos, true, 'admin'],
+  [/^#\/admin\/banco$/, vBanco, false, 'admin'],
   [/^#\/admin\/config$/, vConfig, false, 'admin'],
 ];
 const inicio = () => isAdmin() ? '#/admin/pendientes' : '#/mi-casa';
@@ -318,6 +348,7 @@ function route(nuevo) {
     if (!m) continue;
     if ((rol === 'admin' && !isAdmin()) || (rol === 'casa' && isAdmin())) break;
     S.live = live; S.onData = null;
+    S.unsubVista.forEach(f => f()); S.unsubVista = [];
     pintarNav();
     fn(...m.slice(1));
     if (nuevo) window.scrollTo(0, 0);
@@ -331,11 +362,11 @@ window.addEventListener('hashchange', () => route(true));
 function vEstado() {
   const c = cfg(), mes = mesActual();
   const ingMes = suma(aprobados(S.comps).filter(x => (x.fecha || '').startsWith(mes)));
-  const egrMes = suma(S.egresos.filter(x => (x.fecha || '').startsWith(mes)));
+  const egrMes = suma(vigentes(S.egresos).filter(x => (x.fecha || '').startsWith(mes)));
   const pend = S.comps.filter(x => x.estado === 'pendiente').length;
   const filas = casasOrden().map(k => ({ k, cu: cuenta(c, k, S.comps) }));
   const deudaTotal = r2(filas.reduce((s, f) => s + Math.max(0, f.cu.deuda), 0));
-  const ult = [...S.egresos].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || tsMs(b) - tsMs(a)).slice(0, 8);
+  const ult = vigentes(S.egresos).sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || tsMs(b) - tsMs(a)).slice(0, 8);
   view().innerHTML = `
     ${isAdmin() && !S.cfgExiste ? '<div class="aviso">Falta la configuración inicial: <a href="#/admin/config">Más → Configuración</a>.</div>' : ''}
     <div class="card"><div class="mut">Saldo teórico</div><div class="big">${fmt(saldo())} Bs</div>
@@ -359,16 +390,30 @@ function vEgreso(id) {
   if (!e) { view().innerHTML = '<div class="card">Gasto no encontrado (puede haber sido eliminado).</div><a class="btn block" href="#/estado">Estado general</a>'; return; }
   view().innerHTML = `
     <h2>${esc(e.categoria)}</h2>
+    ${e.estado === 'anulado' ? `<div class="aviso bad">Gasto ANULADO. Motivo: ${esc(e.motivo || '—')}. No cuenta en el saldo.</div>` : ''}
     <div class="card">
-      <div class="big">${fmt(e.monto)} Bs</div>
+      <div class="big" ${e.estado === 'anulado' ? 'style="text-decoration:line-through"' : ''}>${fmt(e.monto)} Bs</div>
       <div class="mut">${fFecha(e.fecha)}</div>
       ${e.detalle ? `<p>${esc(e.detalle)}</p>` : ''}
       <div class="row" style="margin-top:8px"><span class="mut">Saldo teórico al ${fFecha(e.fecha)}</span><b>${fmt(saldo(e.fecha))} Bs</b></div>
       <div class="row"><span class="mut">Saldo teórico hoy</span><b>${fmt(saldo())} Bs</b></div>
     </div>
     <div class="imgbox" id="eimg">Cargando…</div>
-    <a class="btn block" href="#/estado">Ver estado general</a>`;
+    <a class="btn block" href="#/estado">Ver estado general</a>
+    ${isAdmin() && e.estado !== 'anulado' ? '<button id="eanu" class="btn block" style="margin-top:10px;color:var(--bad)">Anular este gasto</button>' : ''}`;
   mostrarImagen(e.imgId, '#eimg');
+  if ($('#eanu')) $('#eanu').onclick = () => anularEgreso(e);
+}
+async function anularEgreso(e) {
+  const motivo = prompt(`Anular gasto de ${fmt(e.monto)} Bs (${e.categoria}).\nMotivo (lo ven todos):`);
+  if (motivo === null) return;
+  if (!motivo.trim()) return toast('Escribí el motivo');
+  try {
+    await updateDoc(doc(db, 'egresos', e.id), { estado: 'anulado', motivo: motivo.trim(), anuladoEn: serverTimestamp(), bancoId: '' });
+    desvincularBanco(e.bancoId);
+    notificar('gastoAnulado', e.id, { saldo: r2(saldo() + (+e.monto || 0)) });
+    toast('Gasto anulado');
+  } catch (err) { toast('Error: ' + err.message, 5000); }
 }
 
 // ---------- vistas: copropietario ----------
@@ -390,7 +435,8 @@ function vMiCasa() {
     <div class="card" style="margin-top:12px"><h3>Mis comprobantes</h3><div class="list">
       ${mis.map(c => `<div class="it" data-img="${esc(c.imgId || '')}">
         <span>${fTs(c.creado)}${c.estado !== 'pendiente' && c.monto ? ' · ' + fmt(c.monto) + ' Bs' : ''}
-        ${c.estado === 'rechazado' ? `<br><span class="mut">Motivo: ${esc(c.motivo || '—')}</span> <a href="#/subir/rechazo/${c.id}">Subir otro</a>` : ''}</span>
+        ${c.estado === 'rechazado' ? `<br><span class="mut">Motivo: ${esc(c.motivo || '—')}</span> <a href="#/subir/rechazo/${c.id}">Subir otro</a>` : ''}
+        ${c.estado === 'anulado' ? `<br><span class="mut">Anulado: ${esc(c.motivo || '—')}</span>` : ''}</span>
         ${chipEstado(c.estado)}</div>`).join('') || '<div class="mut">Todavía no enviaste comprobantes.</div>'}
     </div></div>`;
   $$('.it[data-img]').forEach(el => el.onclick = ev => { if (ev.target.tagName !== 'A' && el.dataset.img) verImagenId(el.dataset.img); });
@@ -398,35 +444,28 @@ function vMiCasa() {
 
 function vSubir(rechazoId) {
   const r = rechazoId ? S.comps.find(x => x.id === rechazoId) : null;
-  let P = null;
   view().innerHTML = `
     <h2>Subir comprobante</h2>
     ${r && r.estado === 'rechazado' ? `<div class="aviso bad">Tu comprobante del ${fTs(r.creado)} fue rechazado.<br><b>Motivo:</b> ${esc(r.motivo || '—')}</div>` : ''}
-    <div class="card" id="sbox">
-      <p class="mut" style="margin-top:0">Adjuntá la captura o el PDF de la transferencia. El administrador lo revisa y lo aprueba.</p>
-      <label class="btn block">📎 Elegir comprobante<input type="file" id="sf" accept="image/*,application/pdf" hidden></label>
-      <div class="prev" id="sprev"></div>
-      <button id="senv" class="btn primary block lg" style="margin-top:12px" disabled>Enviar</button>
+    <div id="sbox">
+      ${zonaArchivo('szona', 'Tocá para sacar una foto o elegir el comprobante', 'Captura del banco, foto o PDF')}
+      <button id="senv" class="btn primary block lg" style="margin-top:14px" disabled>Enviar comprobante</button>
+      <p class="mut" style="text-align:center">El administrador lo revisa y te avisa cuando está aprobado.</p>
     </div>`;
-  const cargar = async file => {
-    $('#sprev').innerHTML = '<p class="mut">Procesando…</p>'; $('#senv').disabled = true;
-    try { P = await procesarArchivo(file); $('#sprev').innerHTML = `<img src="${P.dataUrl}">`; $('#senv').disabled = false; }
-    catch (e) { P = null; $('#sprev').innerHTML = `<div class="aviso bad">${esc(e.message)}</div>`; }
-  };
-  $('#sf').onchange = e => { const f = e.target.files[0]; if (f) cargar(f); };
-  if (S.shared) { const f = S.shared; S.shared = null; cargar(f); }
+  const Z = enlazarZona('szona', P => { $('#senv').disabled = !P; });
+  if (S.shared) { const f = S.shared; S.shared = null; Z.cargar(f); }
   $('#senv').onclick = async () => {
-    if (!P) return;
+    const P = Z.get(); if (!P) return;
     const b = $('#senv'); b.disabled = true; b.textContent = 'Enviando…';
     try {
-      if (await existeDuplicado(P.hash)) { toast('Este comprobante ya fue enviado.', 4000); b.textContent = 'Enviar'; return; }
+      if (await existeDuplicado(P.hash)) { toast('Este comprobante ya fue enviado.', 4000); b.textContent = 'Enviar comprobante'; return; }
       const casaId = S.perfil.casaId;
       const img = await addDoc(collection(db, 'imagenes'), { data: P.dataUrl, casaId, publica: false, creado: serverTimestamp() });
       const ref = await addDoc(collection(db, 'comprobantes'), { casaId, uid: S.user.uid, imgId: img.id, hash: P.hash, estado: 'pendiente', monto: 0, origen: 'app', creado: serverTimestamp() });
       notificar('comprobante', ref.id);
-      $('#sbox').innerHTML = `<div class="aviso ok">✅ Comprobante enviado. Te avisamos cuando se apruebe.</div>
-        <a class="btn block" href="#/mi-casa">Ver mi casa</a>`;
-    } catch (e) { toast('No se pudo enviar: ' + e.message, 5000); b.disabled = false; b.textContent = 'Enviar'; }
+      $('#sbox').innerHTML = `<div class="ok-grande"><div>✅</div><b>Comprobante enviado</b><p class="mut">Te avisamos cuando se apruebe.</p></div>
+        <a class="btn primary block lg" href="#/mi-casa">Ver mi casa</a>`;
+    } catch (e) { toast('No se pudo enviar: ' + e.message, 5000); b.disabled = false; b.textContent = 'Enviar comprobante'; }
   };
 }
 
@@ -446,14 +485,20 @@ function vPendientes() {
     </div></div>`;
 }
 
-function selectorMeses(cont, inputMonto, inicial = 1) {
-  let n = inicial;
+// Botones ×1…×6 (expensas) + cuotas extraordinarias. Devuelve () => ({ meses, aplicaA })
+function selectorPago(cont, inputMonto, getCasa) {
+  let sel = { meses: 1, aplicaA: '' };
   const pintar = () => {
-    cont.innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<button type="button" data-n="${i}" class="${i === n ? 'on' : ''}">×${i}</button>`).join('');
-    $$('button', cont).forEach(b => b.onclick = () => { n = +b.dataset.n; inputMonto.value = r2(expensaHoy() * n); pintar(); });
+    const casa = S.casas[getCasa()];
+    const cu = casa ? cuenta(cfg(), casa, S.comps) : null;
+    const extras = (cfg().extras || []).filter(x => !cu || cu.cargos.some(c => c.key === claveExtra(x) && c.pagado < c.monto - 0.004));
+    cont.innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<button type="button" data-n="${i}" class="${!sel.aplicaA && sel.meses === i ? 'on' : ''}">×${i}</button>`).join('')
+      + extras.map(x => `<button type="button" data-x="${esc(claveExtra(x))}" class="${sel.aplicaA === claveExtra(x) ? 'on' : ''}" style="flex-basis:100%">${esc(x.detalle || 'Cuota extraordinaria')} · ${fmt(x.monto)}</button>`).join('');
+    $$('[data-n]', cont).forEach(b => b.onclick = () => { sel = { meses: +b.dataset.n, aplicaA: '' }; inputMonto.value = r2(expensaHoy() * sel.meses); pintar(); });
+    $$('[data-x]', cont).forEach(b => b.onclick = () => { const x = cfg().extras.find(e => claveExtra(e) === b.dataset.x); sel = { meses: 0, aplicaA: b.dataset.x }; inputMonto.value = r2(x?.monto || 0); pintar(); });
   };
-  inputMonto.value = r2(expensaHoy() * n); pintar();
-  return () => n;
+  inputMonto.value = r2(expensaHoy()); pintar();
+  return { get: () => sel, repintar: pintar };
 }
 
 function vPendiente(id) {
@@ -475,8 +520,10 @@ function vPendiente(id) {
         <textarea id="pmot" placeholder="Motivo (lo ve el copropietario)" style="width:100%;margin-top:8px"></textarea>
         <button id="prech" class="btn danger block" style="margin-top:8px">Rechazar comprobante</button></details>
     </div>` : `<div class="card">
-      ${c.estado !== 'rechazado' ? `<div class="row"><span>Monto</span><b>${fmt(c.monto)} Bs${c.meses > 1 ? ' (×' + c.meses + ')' : ''}</b></div><div class="row"><span>Fecha</span><span>${fFecha(c.fecha)}</span></div>` : `<div>Motivo: ${esc(c.motivo || '—')}</div>`}
+      ${c.monto ? `<div class="row"><span>Monto</span><b ${c.estado === 'anulado' ? 'style="text-decoration:line-through"' : ''}>${fmt(c.monto)} Bs${c.meses > 1 ? ' (×' + c.meses + ')' : ''}</b></div><div class="row"><span>Fecha</span><span>${fFecha(c.fecha)}</span></div>` : ''}
+      ${c.motivo ? `<div>Motivo: ${esc(c.motivo)}</div>` : ''}
       <button id="pvolver" class="btn block" style="margin-top:12px">↩ Volver a pendiente</button>
+      ${c.estado === 'aprobado' || c.estado === 'conciliado' ? '<button id="panu" class="btn block" style="margin-top:8px;color:var(--bad)">Anular pago</button>' : ''}
     </div>`}
     <a class="btn block" href="#/admin/pendientes">Ver todos los pendientes</a>`;
   mostrarImagen(c.imgId, '#pimg');
@@ -485,13 +532,13 @@ function vPendiente(id) {
     location.hash = sig ? '#/admin/pendiente/' + sig.id : '#/admin/pendientes';
   };
   if (pend) {
-    const getN = selectorMeses($('#pmult'), $('#pmonto'));
+    const SP = selectorPago($('#pmult'), $('#pmonto'), () => c.casaId);
     $('#papr').onclick = async () => {
       const monto = r2($('#pmonto').value);
       if (!(monto > 0)) return toast('Monto inválido');
       $('#papr').disabled = true;
       try {
-        await updateDoc(doc(db, 'comprobantes', id), { estado: 'aprobado', monto, meses: getN(), fecha: $('#pfecha').value || hoy(), motivo: '', resueltoEn: serverTimestamp() });
+        await updateDoc(doc(db, 'comprobantes', id), { estado: 'aprobado', monto, ...SP.get(), fecha: $('#pfecha').value || hoy(), motivo: '', resueltoEn: serverTimestamp() });
         notificar('resolucion', id);
         toast(`Aprobado: ${fmt(monto)} Bs`); siguiente();
       } catch (e) { $('#papr').disabled = false; toast('Error: ' + e.message, 5000); }
@@ -509,7 +556,17 @@ function vPendiente(id) {
   } else {
     $('#pvolver').onclick = async () => {
       if (!confirm('¿Volver este comprobante a pendiente? Se descuenta del saldo hasta que lo apruebes de nuevo.')) return;
-      await updateDoc(doc(db, 'comprobantes', id), { estado: 'pendiente', monto: 0, meses: 0, motivo: '', fecha: '' });
+      await updateDoc(doc(db, 'comprobantes', id), { estado: 'pendiente', monto: 0, meses: 0, aplicaA: '', motivo: '', fecha: '', bancoId: '' });
+      desvincularBanco(c.bancoId);
+    };
+    if ($('#panu')) $('#panu').onclick = async () => {
+      const motivo = prompt(`Anular pago de ${fmt(c.monto)} Bs de ${c.casaId}.\nMotivo (lo ve el copropietario):`);
+      if (motivo === null) return;
+      if (!motivo.trim()) return toast('Escribí el motivo');
+      await updateDoc(doc(db, 'comprobantes', id), { estado: 'anulado', motivo: motivo.trim(), anuladoEn: serverTimestamp(), bancoId: '' });
+      desvincularBanco(c.bancoId);
+      notificar('resolucion', id);
+      toast('Pago anulado');
     };
   }
   // Solo se redibuja si cambia el estado de este comprobante (no pisa lo que se está escribiendo)
@@ -517,7 +574,6 @@ function vPendiente(id) {
 }
 
 function vEgresos() {
-  let P = null;
   view().innerHTML = `
     <h2>Gastos</h2>
     <div class="card"><h3>Registrar gasto</h3>
@@ -525,45 +581,36 @@ function vEgresos() {
       <label>Monto (Bs)<input id="em" type="number" inputmode="decimal" step="0.01"></label></div>
       <label>Categoría<select id="ec">${cfg().categorias.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
       <label>Detalle<input id="ed" placeholder="Ej.: factura CRE noviembre"></label>
-      <label class="btn block">📷 Foto de factura/recibo (opcional)<input type="file" id="efile" accept="image/*,application/pdf" hidden></label>
-      <div class="prev" id="eprev"></div>
-      <button id="eg" class="btn primary block lg" style="margin-top:10px">Guardar y notificar</button>
+      ${zonaArchivo('ezona', 'Foto de la factura o recibo', 'Opcional · imagen o PDF')}
+      <button id="eg" class="btn primary block lg" style="margin-top:12px">Guardar y notificar</button>
     </div>
     <div class="card"><div class="row"><h3 style="margin:0">Registrados</h3><input id="emes" type="month" value="${mesActual()}"></div><div id="elista" class="list" style="margin-top:8px"></div></div>`;
-  $('#efile').onchange = async e => {
-    const f = e.target.files[0]; if (!f) return;
-    $('#eprev').innerHTML = '<p class="mut">Procesando…</p>';
-    try { P = await procesarArchivo(f); $('#eprev').innerHTML = `<img src="${P.dataUrl}">`; }
-    catch (err) { P = null; $('#eprev').innerHTML = `<div class="aviso bad">${esc(err.message)}</div>`; }
-  };
+  const Z = enlazarZona('ezona');
   $('#eg').onclick = async () => {
     const monto = r2($('#em').value), fecha = $('#ef').value || hoy(), categoria = $('#ec').value, detalle = $('#ed').value.trim();
     if (!(monto > 0)) return toast('Monto inválido');
     const b = $('#eg'); b.disabled = true; b.textContent = 'Guardando…';
     try {
+      const P = Z.get();
       let imgId = '';
       if (P) imgId = (await addDoc(collection(db, 'imagenes'), { data: P.dataUrl, casaId: '', publica: true, creado: serverTimestamp() })).id;
       const saldoNuevo = r2(saldo() - monto);
       const ref = await addDoc(collection(db, 'egresos'), { fecha, categoria, monto, detalle, imgId, estado: 'registrado', creado: serverTimestamp() });
       notificar('gasto', ref.id, { saldo: saldoNuevo });
       toast('Gasto registrado y notificado');
-      $('#em').value = ''; $('#ed').value = ''; $('#efile').value = ''; $('#eprev').innerHTML = ''; P = null;
+      $('#em').value = ''; $('#ed').value = ''; Z.reset();
     } catch (e) { toast('Error: ' + e.message, 5000); }
     b.disabled = false; b.textContent = 'Guardar y notificar';
   };
   const lista = () => {
-    const m = $('#emes')?.value || mesActual(); const el = $('#elista'); if (!el) return;
-    const items = S.egresos.filter(e => (e.fecha || '').startsWith(m)).sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || tsMs(b) - tsMs(a));
-    el.innerHTML = items.map(e => `<div class="it"><a href="#/egreso/${e.id}" style="flex:1;text-decoration:none;color:inherit">${fFecha(e.fecha)} · ${esc(e.categoria)}<br><span class="mut">${esc(e.detalle || '')}</span></a>
-      <b>${fmt(e.monto)}</b><button class="btn" data-del="${e.id}" title="Eliminar">🗑</button></div>`).join('')
-      + (items.length ? `<div class="it"><b>Total</b><b>${fmt(suma(items))} Bs</b></div>` : '<div class="mut">Sin gastos en este mes</div>');
-    $$('[data-del]', el).forEach(btn => btn.onclick = async () => {
-      const e = S.egresos.find(x => x.id === btn.dataset.del); if (!e) return;
-      if (!confirm(`¿Eliminar gasto de ${fmt(e.monto)} Bs (${e.categoria})?`)) return;
-      await deleteDoc(doc(db, 'egresos', e.id));
-      if (e.imgId) deleteDoc(doc(db, 'imagenes', e.imgId)).catch(() => {});
-      toast('Gasto eliminado');
-    });
+    const m = $('#emes')?.value || ''; const el = $('#elista'); if (!el) return;
+    const items = S.egresos.filter(e => !m || (e.fecha || '').startsWith(m)).sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || tsMs(b) - tsMs(a));
+    el.innerHTML = items.map(e => { const an = e.estado === 'anulado'; return `<div class="it">
+      <a href="#/egreso/${e.id}" style="flex:1;text-decoration:none;color:inherit${an ? ';opacity:.55' : ''}">${fFecha(e.fecha)} · ${esc(e.categoria)}${an ? ' <span class="chip neu">Anulado</span>' : ''}${e.bancoId ? ' 🏦' : ''}<br><span class="mut">${esc(an ? 'Motivo: ' + (e.motivo || '') : (e.detalle || ''))}</span></a>
+      <b style="${an ? 'text-decoration:line-through;opacity:.55' : ''}">${fmt(e.monto)}</b>
+      ${an ? '' : `<button class="btn" data-anu="${e.id}" title="Anular">Anular</button>`}</div>`; }).join('')
+      + (items.length ? `<div class="it"><b>Total vigente</b><b>${fmt(suma(vigentes(items)))} Bs</b></div>` : '<div class="mut">Sin gastos en este mes</div>');
+    $$('[data-anu]', el).forEach(btn => btn.onclick = () => { const e = S.egresos.find(x => x.id === btn.dataset.anu); if (e) anularEgreso(e); });
   };
   $('#emes').onchange = lista;
   S.onData = lista; lista();
@@ -573,7 +620,9 @@ function vMas() {
   view().innerHTML = `
     <h2>Más</h2>
     <div class="card list">
-      <a class="it" href="#/admin/casas"><span>🏘️ Casas y PINs</span><span>›</span></a>
+      <a class="it" href="#/admin/casas"><span>🏘️ Casas, PINs y deudas iniciales</span><span>›</span></a>
+      <a class="it" href="#/admin/pagos"><span>📚 Historial de pagos</span><span>›</span></a>
+      <a class="it" href="#/admin/banco"><span>🏦 Conciliar con el banco</span><span>›</span></a>
       <a class="it" href="#/admin/pago"><span>🧾 Registrar pago manual</span><span>›</span></a>
       <a class="it" href="#/admin/config"><span>⚙️ Configuración</span><span>›</span></a>
     </div>
@@ -581,8 +630,27 @@ function vMas() {
   $('#mav').onclick = () => registrarToken(true);
 }
 
+function vPagos() {
+  const f = S.filtroPagos || (S.filtroPagos = { casa: '', mes: '', estado: '' });
+  const casas = casasOrden();
+  view().innerHTML = `
+    <h2>Historial de pagos</h2>
+    <div class="card">
+      <div class="grid2"><label>Casa<select id="hc"><option value="">Todas</option>${casas.map(k => `<option ${k.id === f.casa ? 'selected' : ''}>${esc(k.id)}</option>`).join('')}</select></label>
+      <label>Mes (aprobación)<input id="hm" type="month" value="${esc(f.mes)}"></label></div>
+      <label>Estado<select id="he"><option value="">Todos</option>${Object.keys(ESTADOS).filter(k => k !== 'registrado').map(k => `<option value="${k}" ${k === f.estado ? 'selected' : ''}>${ESTADOS[k][1]}</option>`).join('')}</select></label>
+    </div>
+    <div class="card list" id="hl"></div>`;
+  const items = S.comps.filter(c => (!f.casa || c.casaId === f.casa) && (!f.estado || c.estado === f.estado) && (!f.mes || (c.fecha || '').startsWith(f.mes)))
+    .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || tsMs(b) - tsMs(a));
+  $('#hl').innerHTML = items.map(c => `<a class="it" href="#/admin/pendiente/${c.id}">
+      <span><b>${esc(c.casaId)}</b> · ${c.fecha ? fFecha(c.fecha) : fTs(c.creado)}${c.origen === 'admin' ? ' · manual' : ''}<br><span class="mut">${c.monto ? fmt(c.monto) + ' Bs' : ''}${c.meses > 1 ? ' (×' + c.meses + ')' : ''}</span></span>${chipEstado(c.estado)}</a>`).join('')
+    + (items.length ? `<div class="it"><b>Total aprobado</b><b>${fmt(suma(aprobados(items)))} Bs</b></div>` : '<div class="mut">Sin pagos con ese filtro</div>');
+  const upd = () => { S.filtroPagos = { casa: $('#hc').value, mes: $('#hm').value, estado: $('#he').value }; route(false); };
+  $('#hc').onchange = upd; $('#hm').onchange = upd; $('#he').onchange = upd;
+}
+
 function vPagoManual() {
-  let P = null;
   const opts = casasOrden().map(k => `<option value="${esc(k.id)}">${esc(k.id)}${k.titular ? ' · ' + esc(k.titular) : ''}</option>`).join('');
   view().innerHTML = `
     <h2>Registrar pago manual</h2>
@@ -592,20 +660,15 @@ function vPagoManual() {
       <div class="mult" id="mmult"></div>
       <div class="grid2"><label>Monto (Bs)<input id="mm" type="number" inputmode="decimal" step="0.01"></label>
       <label>Fecha<input id="mf" type="date" value="${hoy()}"></label></div>
-      <label class="btn block">📎 Comprobante (opcional)<input type="file" id="mfile" accept="image/*,application/pdf" hidden></label>
-      <div class="prev" id="mprev"></div>
-      <button id="mg" class="btn primary block lg" style="margin-top:10px">Registrar pago</button>
+      ${zonaArchivo('mzona', 'Comprobante', 'Opcional · imagen o PDF')}
+      <button id="mg" class="btn primary block lg" style="margin-top:12px">Registrar pago</button>
     </div>`;
-  const getN = selectorMeses($('#mmult'), $('#mm'));
-  const cargar = async f => {
-    $('#mprev').innerHTML = '<p class="mut">Procesando…</p>';
-    try { P = await procesarArchivo(f); $('#mprev').innerHTML = `<img src="${P.dataUrl}">`; }
-    catch (err) { P = null; $('#mprev').innerHTML = `<div class="aviso bad">${esc(err.message)}</div>`; }
-  };
-  $('#mfile').onchange = e => { const f = e.target.files[0]; if (f) cargar(f); };
-  if (S.shared) { const f = S.shared; S.shared = null; cargar(f); }
+  const SP = selectorPago($('#mmult'), $('#mm'), () => $('#mc').value);
+  $('#mc').onchange = () => SP.repintar();
+  const Z = enlazarZona('mzona');
+  if (S.shared) { const f = S.shared; S.shared = null; Z.cargar(f); }
   $('#mg').onclick = async () => {
-    const casaId = $('#mc').value, monto = r2($('#mm').value), fecha = $('#mf').value || hoy();
+    const casaId = $('#mc').value, monto = r2($('#mm').value), fecha = $('#mf').value || hoy(), P = Z.get();
     if (!casaId) return toast('Elegí la casa');
     if (!(monto > 0)) return toast('Monto inválido');
     const b = $('#mg'); b.disabled = true;
@@ -613,24 +676,24 @@ function vPagoManual() {
       if (P && await existeDuplicado(P.hash)) { toast('Ese comprobante ya está registrado.', 4000); b.disabled = false; return; }
       let imgId = '';
       if (P) imgId = (await addDoc(collection(db, 'imagenes'), { data: P.dataUrl, casaId, publica: false, creado: serverTimestamp() })).id;
-      const ref = await addDoc(collection(db, 'comprobantes'), { casaId, uid: S.user.uid, imgId, hash: P?.hash || '', estado: 'aprobado', monto, meses: getN(), fecha, motivo: '', origen: 'admin', creado: serverTimestamp(), resueltoEn: serverTimestamp() });
+      const ref = await addDoc(collection(db, 'comprobantes'), { casaId, uid: S.user.uid, imgId, hash: P?.hash || '', estado: 'aprobado', monto, ...SP.get(), fecha, motivo: '', origen: 'admin', creado: serverTimestamp(), resueltoEn: serverTimestamp() });
       notificar('resolucion', ref.id);
       toast(`Pago de ${casaId} registrado`);
-      location.hash = '#/admin/pendientes';
+      location.hash = '#/admin/pagos';
     } catch (e) { toast('Error: ' + e.message, 5000); b.disabled = false; }
   };
 }
 
 function vCasas() {
   view().innerHTML = `
-    <h2>Casas y PINs</h2>
+    <h2>Casas, PINs y deudas</h2>
     <div id="cres"></div>
+    <div id="clista"></div>
     <div class="card"><h3>Crear casas en lote</h3>
       <div class="grid2"><label>Desde<input id="cl1" type="number" value="1" min="1"></label><label>Hasta<input id="cl2" type="number" value="19" min="1"></label></div>
       <div class="mut">Se crean CASA1, CASA2… con PIN aleatorio de 4 dígitos. Las que ya existen se saltan.</div>
       <button id="clb" class="btn primary block" style="margin-top:8px">Crear casas</button>
     </div>
-    <div class="card"><h3>Casas</h3><div class="tbl-scroll" id="clista"></div></div>
     <div class="card"><h3>Agregar una casa</h3>
       <div class="grid2"><label>ID<input id="cn" placeholder="CASA20"></label><label>PIN (vacío = aleatorio)<input id="cp" inputmode="numeric" maxlength="4"></label></div>
       <button id="cnb" class="btn block">Agregar</button>
@@ -665,21 +728,22 @@ function vCasas() {
     const el = $('#clista'); if (!el) return;
     const cs = casasOrden();
     const f = JSON.stringify(cs); if (f === firma) return; firma = f;
-    el.innerHTML = cs.length ? `<table><tr><th>Casa</th><th>Titular</th><th class="n">Deuda inicial</th><th></th></tr>
-      ${cs.map(k => `<tr data-id="${esc(k.id)}"><td><b>${esc(k.id)}</b></td>
-        <td><input class="ct" value="${esc(k.titular || '')}" style="width:100%;min-width:110px"></td>
-        <td><input class="cd" type="number" step="0.01" value="${+k.deudaInicial || 0}" style="width:95px;text-align:right"></td>
-        <td style="white-space:nowrap"><button class="btn cg" title="Guardar">💾</button> <button class="btn cr" title="Nuevo PIN">🔑</button></td></tr>`).join('')}</table>
-      <p class="mut">Deuda inicial = lo que debía cada casa al momento del corte (negativo si tenía saldo a favor). 🔑 genera un PIN nuevo y cierra la sesión anterior de esa casa.</p>`
-      : '<div class="mut">Todavía no hay casas.</div>';
-    $$('tr[data-id]', el).forEach(tr => {
-      const id = tr.dataset.id;
-      tr.querySelector('.cg').onclick = async () => {
-        try { await updateDoc(doc(db, 'casas', id), { titular: tr.querySelector('.ct').value.trim(), deudaInicial: r2(tr.querySelector('.cd').value) }); toast(id + ' guardada'); }
+    el.innerHTML = cs.length ? `<p class="mut" style="margin:0 2px 10px"><b>Deuda inicial</b> = lo que debía cada casa al momento del corte (${mesNom(cfg().inicioMes) || 'mes de inicio'}). Si tenía saldo a favor, ponelo en negativo.</p>`
+      + cs.map(k => { const cu = cuenta(cfg(), k, S.comps); return `<div class="card" data-id="${esc(k.id)}">
+        <div class="row"><h3 style="margin:0">${esc(k.id)}</h3>${chipDeuda(cu)}</div>
+        <div class="grid2"><label>Titular<input class="ct" value="${esc(k.titular || '')}"></label>
+        <label>Deuda inicial (Bs)<input class="cd" type="number" inputmode="decimal" step="0.01" value="${+k.deudaInicial || 0}"></label></div>
+        <div class="grid2"><button class="btn primary cg">Guardar</button><button class="btn cr">🔑 PIN nuevo</button></div>
+      </div>`; }).join('')
+      : '<div class="card mut">Todavía no hay casas. Crealas con el lote de abajo.</div>';
+    $$('[data-id]', el).forEach(card => {
+      const id = card.dataset.id;
+      card.querySelector('.cg').onclick = async () => {
+        try { await updateDoc(doc(db, 'casas', id), { titular: card.querySelector('.ct').value.trim(), deudaInicial: r2(card.querySelector('.cd').value) }); toast(id + ' guardada'); }
         catch (e) { toast('Error: ' + e.message, 5000); }
       };
-      tr.querySelector('.cr').onclick = async () => {
-        if (!confirm(`¿Generar un PIN nuevo para ${id}? El anterior deja de funcionar.`)) return;
+      card.querySelector('.cr').onclick = async () => {
+        if (!confirm(`¿Generar un PIN nuevo para ${id}? El anterior deja de funcionar y se cierra su sesión.`)) return;
         try { const r = await api('resetPin', { casaId: id }); mostrarPins([r], 'PIN nuevo'); }
         catch (e) { toast('Error: ' + e.message, 5000); }
       };
@@ -691,7 +755,7 @@ function vCasas() {
 function vConfig() {
   const c = cfg();
   const filaExp = (e = {}) => `<tr><td><input type="month" class="xd" value="${esc(e.desde || '')}"></td><td><input type="number" step="0.01" class="xm" value="${e.monto ?? ''}" style="width:100px"></td><td><button class="btn xq">✕</button></td></tr>`;
-  const filaExt = (e = {}) => `<tr><td><input type="month" class="yd" value="${esc(e.mes || '')}"></td><td><input type="number" step="0.01" class="ym" value="${e.monto ?? ''}" style="width:90px"></td><td><input class="yt" value="${esc(e.detalle || '')}" placeholder="Detalle"></td><td><button class="btn yq">✕</button></td></tr>`;
+  const filaExt = (e = {}) => `<tr data-xid="${e.mes ? esc(claveExtra(e)) : ''}"><td><input type="month" class="yd" value="${esc(e.mes || '')}"></td><td><input type="number" step="0.01" class="ym" value="${e.monto ?? ''}" style="width:90px"></td><td><input class="yt" value="${esc(e.detalle || '')}" placeholder="Detalle"></td><td><button class="btn yq">✕</button></td></tr>`;
   view().innerHTML = `
     <h2>Configuración</h2>
     <div class="card">
@@ -712,23 +776,319 @@ function vConfig() {
       <textarea id="gcat" style="width:100%" rows="7">${esc(c.categorias.join('\n'))}</textarea>
       <div class="mut">Una por línea.</div>
     </div>
-    <button id="gg" class="btn primary block lg">Guardar configuración</button>`;
+    <button id="gg" class="btn primary block lg">Guardar configuración</button>
+    <div class="card" style="margin-top:24px;border-color:var(--bad)"><h3 style="color:var(--bad)">Zona peligrosa</h3>
+      <p class="mut">Borra <b>todos</b> los pagos, gastos y comprobantes. Quedan las casas, los PINs y esta configuración. No se puede deshacer.</p>
+      <button id="greset" class="btn danger block">Borrar todos los movimientos</button></div>`;
   const enlazar = () => { $$('.xq').forEach(b => b.onclick = () => b.closest('tr').remove()); $$('.yq').forEach(b => b.onclick = () => b.closest('tr').remove()); };
   $('#gexpa').onclick = () => { $('#gexp tbody').insertAdjacentHTML('beforeend', filaExp({ desde: mesActual() })); enlazar(); };
   $('#gexta').onclick = () => { $('#gext tbody').insertAdjacentHTML('beforeend', filaExt({ mes: mesActual() })); enlazar(); };
   enlazar();
   $('#gg').onclick = async () => {
     const expensas = $$('#gexp tr').filter(tr => tr.querySelector('.xd')).map(tr => ({ desde: tr.querySelector('.xd').value, monto: r2(tr.querySelector('.xm').value) })).filter(e => e.desde && e.monto > 0);
-    const extras = $$('#gext tr').filter(tr => tr.querySelector('.yd')).map(tr => ({ mes: tr.querySelector('.yd').value, monto: r2(tr.querySelector('.ym').value), detalle: tr.querySelector('.yt').value.trim() })).filter(e => e.mes && e.monto > 0);
+    // el id se conserva para que los pagos dirigidos a una cuota sigan apuntando a ella
+    const extras = $$('#gext tr').filter(tr => tr.querySelector('.yd')).map(tr => ({ id: tr.dataset.xid || ('x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)), mes: tr.querySelector('.yd').value, monto: r2(tr.querySelector('.ym').value), detalle: tr.querySelector('.yt').value.trim() })).filter(e => e.mes && e.monto > 0);
     const categorias = $('#gcat').value.split('\n').map(s => s.trim()).filter(Boolean);
     const inicioMes = $('#gi').value;
     if (!inicioMes) return toast('Poné el mes de inicio');
     if (!expensas.length) return toast('Cargá al menos un valor de expensa');
     try {
-      await setDoc(doc(db, 'config', 'general'), { nombre: $('#gn').value.trim() || NOMBRE, inicioMes, saldoInicial: r2($('#gs').value), expensas, extras, categorias: categorias.length ? categorias : CATS });
+      await setDoc(doc(db, 'config', 'general'), { nombre: $('#gn').value.trim() || NOMBRE, inicioMes, saldoInicial: r2($('#gs').value), expensas, extras, categorias: categorias.length ? categorias : CATS }, { merge: true });
       toast('Configuración guardada');
     } catch (e) { toast('Error: ' + e.message, 5000); }
   };
+  $('#greset').onclick = async () => {
+    const ok = prompt('Esto borra TODOS los pagos, gastos y comprobantes.\nPara confirmar escribí BORRAR');
+    if (ok !== 'BORRAR') { if (ok !== null) toast('No se borró nada'); return; }
+    const b = $('#greset'); b.disabled = true; b.textContent = 'Borrando…';
+    try {
+      let n = 0;
+      for (const col of ['comprobantes', 'egresos', 'imagenes']) n += await borrarColeccion(col);
+      S.imgs = {};
+      toast(`Listo: ${n} registros borrados`, 4000);
+    } catch (e) { toast('Error: ' + e.message, 5000); }
+    b.disabled = false; b.textContent = 'Borrar todos los movimientos';
+  };
+}
+async function borrarColeccion(nombre) {
+  const s = await getDocs(collection(db, nombre));
+  let b = writeBatch(db), n = 0;
+  for (const d of s.docs) { b.delete(d.ref); if (++n % 400 === 0) { await b.commit(); b = writeBatch(db); } }
+  await b.commit();
+  return s.docs.length;
+}
+
+// ---------- conciliación bancaria ----------
+const SHEETJS = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
+const normTxt = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const docIdSeguro = s => String(s).replace(/[\/.#\[\]\s]+/g, '_').slice(0, 120);
+const diasEntre = (a, b) => (a && b) ? Math.abs((new Date(a) - new Date(b)) / 864e5) : 999;
+const igual = (a, b) => Math.abs((+a || 0) - (+b || 0)) < 0.005;
+
+function desvincularBanco(bancoId) {
+  if (!bancoId) return;
+  updateDoc(doc(db, 'banco', bancoId), { estado: 'pendiente', tipoVinc: '', vincId: '', casaId: '' }).catch(() => {});
+}
+function clavesMov(m) {
+  const k = [];
+  if (m.doc && m.doc !== '0') k.push('CI:' + normTxt(m.doc));
+  if (m.nombre) k.push('N:' + normTxt(m.nombre));
+  return k;
+}
+function casaSugerida(m) {
+  const casas = Object.values(S.casas);
+  for (const k of clavesMov(m)) { const c = casas.find(x => (x.claves || []).includes(k)); if (c) return c.id; }
+  const texto = normTxt((m.desc || '') + ' ' + (m.glosa || ''));
+  for (const c of casas) for (const k of (c.claves || [])) if (k.startsWith('N:') && k.length > 10 && texto.includes(k.slice(2))) return c.id;
+  const r = texto.match(/\bCASA ?(\d{1,3})\b/);
+  if (r && S.casas['CASA' + (+r[1])]) return 'CASA' + (+r[1]);
+  return '';
+}
+const benefKey = m => (m.doc && m.doc !== '0') ? 'CI:' + normTxt(m.doc) : 'N:' + normTxt(m.nombre || '');
+const catSugerida = m => (cfg().benef || []).find(b => b.k === benefKey(m))?.cat || '';
+
+function pagosLibres(casaId) {
+  return S.comps.filter(c => c.estado === 'aprobado' && !c.bancoId && (!casaId || c.casaId === casaId));
+}
+const gastosLibres = () => vigentes(S.egresos).filter(e => e.estado !== 'conciliado' && !e.bancoId);
+const ordenarPor = m => (a, b) => (igual(a.monto, m.credito || m.debito) ? 0 : 1) - (igual(b.monto, m.credito || m.debito) ? 0 : 1) || diasEntre(a.fecha, m.fecha) - diasEntre(b.fecha, m.fecha);
+
+// Empareja solo coincidencias seguras: misma casa (si es ingreso) + mismo monto + fecha cercana
+async function emparejarAuto(movs) {
+  const usadosC = new Set(), usadosE = new Set();
+  const ops = [];
+  for (const m of movs.filter(x => x.estado === 'pendiente').sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''))) {
+    if (m.credito > 0) {
+      const casa = casaSugerida(m); if (!casa) continue;
+      const c = pagosLibres(casa).filter(c => !usadosC.has(c.id) && igual(c.monto, m.credito) && diasEntre(c.fecha, m.fecha) <= 45).sort(ordenarPor(m))[0];
+      if (!c) continue;
+      usadosC.add(c.id);
+      ops.push([doc(db, 'banco', m.id), { estado: 'conciliado', tipoVinc: 'comp', vincId: c.id, casaId: casa }], [doc(db, 'comprobantes', c.id), { estado: 'conciliado', bancoId: m.id }]);
+    } else if (m.debito > 0) {
+      const e = gastosLibres().filter(e => !usadosE.has(e.id) && igual(e.monto, m.debito) && diasEntre(e.fecha, m.fecha) <= 30).sort(ordenarPor(m))[0];
+      if (!e) continue;
+      usadosE.add(e.id);
+      ops.push([doc(db, 'banco', m.id), { estado: 'conciliado', tipoVinc: 'egreso', vincId: e.id }], [doc(db, 'egresos', e.id), { estado: 'conciliado', bancoId: m.id }]);
+    }
+  }
+  for (let i = 0; i < ops.length; i += 400) {
+    const b = writeBatch(db); ops.slice(i, i + 400).forEach(([r, d]) => b.update(r, d)); await b.commit();
+  }
+  return ops.length / 2;
+}
+
+async function importarExtracto(file) {
+  const XLSX = await import(SHEETJS);
+  const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+  const nh = v => normTxt(v).toLowerCase();
+  const hi = rows.findIndex(r => r.some(c => nh(c) === 'fecha') && r.some(c => nh(c).startsWith('credito')));
+  if (hi < 0) throw new Error('No encontré la fila de títulos (Fecha / Débito / Crédito).');
+  const H = rows[hi].map(nh);
+  const col = (...ns) => { for (const n of ns) { const i = H.findIndex(h => h === n || h.startsWith(n)); if (i >= 0) return i; } return -1; };
+  const I = { f: col('fecha'), h: col('hora'), cod: col('cod bca'), doc: col('doc depositante'), nom: col('nombre denominacion', 'nombre'), desc: col('descripcion'),
+    dest: col('nom destinatario'), glosa: col('glosa'), deb: col('debito'), cred: col('credito'), sal: col('saldo') };
+  const v = (r, i) => i >= 0 ? r[i] : '';
+  const num = x => {
+    if (typeof x === 'number') return x;
+    let s = String(x || '').replace(/\s/g, ''); if (!s) return 0;
+    s = /,\d{1,2}$/.test(s) ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+    return parseFloat(s) || 0;
+  };
+  const p2 = n => String(n).padStart(2, '0');
+  const fecha = x => {
+    if (typeof x === 'number' && x > 20000) { const d = XLSX.SSF.parse_date_code(x); return `${d.y}-${p2(d.m)}-${p2(d.d)}`; }
+    if (x instanceof Date) return `${x.getFullYear()}-${p2(x.getMonth() + 1)}-${p2(x.getDate())}`;
+    const s = String(x || '').trim(); let m;
+    if ((m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/))) return `${m[3]}-${p2(m[2])}-${p2(m[1])}`;
+    if ((m = s.match(/^(\d{4})-(\d{2})-(\d{2})/))) return `${m[1]}-${m[2]}-${m[3]}`;
+    return '';
+  };
+  const hora = x => typeof x === 'number' && x < 1 ? `${p2(Math.floor(x * 24))}:${p2(Math.round(x * 1440) % 60)}` : String(x || '').slice(0, 5);
+  let saldoActual = null;
+  rows.slice(0, hi).forEach(r => { const k = r.findIndex(c => nh(c).startsWith('saldo actual')); if (k >= 0) { const n = r.slice(k + 1).find(c => typeof c === 'number'); if (n != null) saldoActual = n; } });
+  const ts = Date.now(), movs = [];
+  rows.slice(hi + 1).forEach((r, j) => {
+    const cred = r2(num(v(r, I.cred))), deb = r2(num(v(r, I.deb)));
+    const f = fecha(v(r, I.f));
+    if ((!cred && !deb) || !f) return;
+    let nombre = String(v(r, I.nom) || '').trim(), docu = String(v(r, I.doc) || '').trim();
+    const dest = String(v(r, I.dest) || '').trim();
+    if (!nombre && dest) { const mm = dest.match(/^([\w]+)-(.+)$/); if (mm) { docu = docu || mm[1]; nombre = mm[2].trim(); } else nombre = dest; }
+    const cod = String(v(r, I.cod) || '').trim();
+    const sal = r2(num(v(r, I.sal)));
+    movs.push({ id: docIdSeguro(cod || `F${f}_${deb}_${cred}_${sal}`), cod, fecha: f, hora: hora(v(r, I.h)), doc: docu, nombre,
+      desc: String(v(r, I.desc) || '').trim().slice(0, 300), glosa: String(v(r, I.glosa) || '').trim().slice(0, 150),
+      credito: cred, debito: deb, saldo: sal, archivo: file.name, orden: ts + j, estado: 'pendiente', tipoVinc: '', vincId: '', casaId: '' });
+  });
+  if (!movs.length) throw new Error('El archivo no tiene movimientos.');
+  const existentes = new Set((await getDocs(collection(db, 'banco'))).docs.map(d => d.id));
+  const nuevos = movs.filter(m => !existentes.has(m.id));
+  for (let i = 0; i < nuevos.length; i += 400) {
+    const b = writeBatch(db); nuevos.slice(i, i + 400).forEach(m => { const { id, ...d } = m; b.set(doc(db, 'banco', id), d); }); await b.commit();
+  }
+  const fMax = movs.reduce((a, m) => m.fecha > a ? m.fecha : a, '');
+  const saldoFin = saldoActual != null ? r2(saldoActual) : movs[movs.length - 1].saldo;
+  if (!cfg().banco || fMax >= (cfg().banco.fecha || '')) await setDoc(doc(db, 'config', 'general'), { banco: { saldo: saldoFin, fecha: fMax, archivo: file.name } }, { merge: true });
+  const auto = await emparejarAuto(nuevos);
+  return { total: movs.length, nuevos: nuevos.length, auto };
+}
+
+function vBanco() {
+  S.banco = S.banco || [];
+  view().innerHTML = `
+    <h2>Conciliar con el banco</h2>
+    <div id="bcuadre"></div>
+    <label class="drop" id="bzona"><input type="file" accept=".xls,.xlsx,.csv" hidden>
+      <div class="drop-ic">🏦</div><div class="drop-t">Subir extracto del banco</div><div class="drop-s">Archivo .xls tal cual lo bajás de la banca por internet</div></label>
+    <div id="blista" style="margin-top:14px"></div>`;
+  const z = $('#bzona');
+  z.querySelector('input').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    z.querySelector('.drop-t').textContent = 'Leyendo extracto…';
+    try {
+      const r = await importarExtracto(f);
+      toast(`${r.total} movimientos · ${r.nuevos} nuevos · ${r.auto} conciliados automáticamente`, 6000);
+    } catch (err) { toast('Error: ' + err.message, 6000); }
+    z.querySelector('.drop-t').textContent = 'Subir extracto del banco';
+  };
+  S.unsubVista.push(onSnapshot(collection(db, 'banco'), s => { S.banco = s.docs.map(d => ({ id: d.id, ...d.data() })); pintarBanco(); }));
+  S.onData = pintarBanco;
+}
+
+function pintarBanco() {
+  const cont = $('#blista'), cq = $('#bcuadre'); if (!cont || !cq) return;
+  const c = cfg(), cb = c.banco, desde = c.inicioMes + '-01';
+  const movs = S.banco.filter(m => (m.fecha || '') >= desde);
+  // ----- cuadre -----
+  if (!cb) cq.innerHTML = '<div class="aviso">Todavía no importaste ningún extracto.</div>';
+  else {
+    const fx = cb.fecha, st = saldo(fx), dif = r2(cb.saldo - st);
+    const hasta = movs.filter(m => m.fecha <= fx);
+    const pend = hasta.filter(m => m.estado === 'pendiente'), ign = hasta.filter(m => m.estado === 'ignorado');
+    const pagosSin = S.comps.filter(x => x.estado === 'aprobado' && !x.bancoId && x.fecha && x.fecha <= fx);
+    const gastosSin = gastosLibres().filter(e => e.fecha && e.fecha <= fx);
+    const explicado = r2(suma(pend, 'credito') - suma(pend, 'debito') + suma(ign, 'credito') - suma(ign, 'debito') - suma(pagosSin) + suma(gastosSin));
+    const resto = r2(dif - explicado);
+    cq.innerHTML = `<div class="card">
+      <div class="row"><span>Saldo en el banco al ${fFecha(fx)}</span><b>${fmt(cb.saldo)}</b></div>
+      <div class="row"><span>Saldo teórico al ${fFecha(fx)}</span><b>${fmt(st)}</b></div>
+      <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><span>Diferencia</span><b style="color:${Math.abs(dif) < 0.01 ? 'var(--ok)' : 'var(--bad)'}">${fmt(dif)}</b></div>
+      ${Math.abs(dif) < 0.01 ? '<div class="aviso ok" style="margin:10px 0 0">✓ Cuadra con el banco</div>' : `<div class="mut" style="margin-top:8px">
+        Se explica por: movimientos del banco sin resolver (${pend.length}): ${fmt(r2(suma(pend, 'credito') - suma(pend, 'debito')))} ·
+        ignorados (${ign.length}): ${fmt(r2(suma(ign, 'credito') - suma(ign, 'debito')))} ·
+        pagos aprobados que no están en el banco (${pagosSin.length}): −${fmt(suma(pagosSin))} ·
+        gastos que no están en el banco (${gastosSin.length}): +${fmt(suma(gastosSin))}</div>
+        ${Math.abs(resto) >= 0.01 ? `<div class="aviso bad" style="margin:10px 0 0">Sin explicar: ${fmt(resto)} Bs. Revisá que el saldo inicial (Configuración) sea el del banco al ${fFecha(desde)} y que estén importados todos los extractos desde ${mesNom(c.inicioMes)}.</div>` : ''}`}
+      ${pagosSin.length || gastosSin.length ? `<details style="margin-top:8px"><summary style="color:var(--pri)">Ver lo que está en el sistema y no en el banco</summary><div class="list">
+        ${pagosSin.map(x => `<a class="it" href="#/admin/pendiente/${x.id}"><span>${fFecha(x.fecha)} · Pago ${esc(x.casaId)}</span><b>${fmt(x.monto)}</b></a>`).join('')}
+        ${gastosSin.map(e => `<a class="it" href="#/egreso/${e.id}"><span>${fFecha(e.fecha)} · ${esc(e.categoria)}</span><b>−${fmt(e.monto)}</b></a>`).join('')}</div></details>` : ''}
+      <button class="btn block" id="bauto" style="margin-top:10px">🔄 Emparejar automáticamente</button>
+    </div>`;
+    $('#bauto').onclick = async () => { const n = await emparejarAuto(S.banco); toast(n ? `${n} conciliados` : 'No hay coincidencias seguras nuevas'); };
+  }
+  // ----- pendientes -----
+  const pend = movs.filter(m => m.estado === 'pendiente').sort((a, b) => a.fecha.localeCompare(b.fecha) || a.orden - b.orden);
+  const hechos = movs.filter(m => m.estado !== 'pendiente').sort((a, b) => b.fecha.localeCompare(a.fecha) || b.orden - a.orden).slice(0, 60);
+  const casasOpts = sel => `<option value="">— elegir casa —</option>` + casasOrden().map(k => `<option ${k.id === sel ? 'selected' : ''}>${esc(k.id)}</option>`).join('');
+  const conceptoOpts = () => `<option value="">Expensas</option>` + (c.extras || []).map(x => `<option value="${esc(claveExtra(x))}">${esc(x.detalle || 'Cuota extraordinaria')}</option>`).join('');
+  cont.innerHTML = `<h3 style="margin:4px 2px 10px">Por resolver (${pend.length})</h3>`
+    + (pend.map(m => m.credito > 0 ? `
+      <div class="card" data-m="${esc(m.id)}">
+        <div class="row"><b style="color:var(--ok);font-size:18px">+ ${fmt(m.credito)}</b><span class="mut">${fFecha(m.fecha)} ${esc(m.hora || '')}</span></div>
+        <div><b>${esc(m.nombre || '')}</b></div><div class="mut">${esc(m.glosa || m.desc)}</div>
+        <div class="grid2"><label>Casa<select class="bc">${casasOpts(casaSugerida(m))}</select></label>
+        <label>Concepto (si es nuevo)<select class="bx">${conceptoOpts()}</select></label></div>
+        <label>Pago<select class="bp"></select></label>
+        <div class="grid2"><button class="btn primary bok">Conciliar</button><button class="btn bign">Ignorar</button></div>
+      </div>` : `
+      <div class="card" data-m="${esc(m.id)}">
+        <div class="row"><b style="color:var(--bad);font-size:18px">− ${fmt(m.debito)}</b><span class="mut">${fFecha(m.fecha)} ${esc(m.hora || '')}</span></div>
+        <div><b>${esc(m.nombre || '')}</b></div><div class="mut">${esc(m.desc)}</div>
+        <label>Gasto<select class="bg">${gastosLibres().sort(ordenarPor(m)).map(e => `<option value="${e.id}">${fFecha(e.fecha)} · ${esc(e.categoria)} · ${fmt(e.monto)}${igual(e.monto, m.debito) ? ' ✓' : ''}</option>`).join('')}<option value="nuevo" ${gastosLibres().some(e => igual(e.monto, m.debito)) ? '' : 'selected'}>➕ Registrar gasto nuevo</option></select></label>
+        <div class="grid2"><label>Categoría<select class="bcat">${c.categorias.map(k => `<option ${k === catSugerida(m) ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
+        <label>Detalle<input class="bdet" value="${esc(m.nombre || '')}"></label></div>
+        <div class="grid2"><button class="btn primary bok">Conciliar</button><button class="btn bign">Ignorar</button></div>
+      </div>`).join('') || '<div class="card mut">Nada pendiente ✓</div>')
+    + (hechos.length ? `<details class="card"><summary style="color:var(--pri)">Conciliados e ignorados (${hechos.length})</summary><div class="list">
+      ${hechos.map(m => `<div class="it"><span>${fFecha(m.fecha)} · ${esc(m.nombre || m.desc.slice(0, 40))}<br><span class="mut">${m.estado === 'ignorado' ? 'Ignorado' + (m.motivo ? ': ' + esc(m.motivo) : '') : (m.casaId ? esc(m.casaId) : m.tipoVinc === 'egreso' ? 'Gasto' : 'Conciliado')}</span></span>
+        <span style="text-align:right"><b>${m.credito ? '+' + fmt(m.credito) : '−' + fmt(m.debito)}</b><br><button class="btn" data-des="${esc(m.id)}" style="padding:4px 8px;margin-top:4px">Deshacer</button></span></div>`).join('')}</div></details>` : '');
+
+  // ----- acciones -----
+  $$('[data-m]', cont).forEach(card => {
+    const m = S.banco.find(x => x.id === card.dataset.m); if (!m) return;
+    if (m.credito > 0) {
+      const llenar = () => {
+        const casa = card.querySelector('.bc').value;
+        // sin casa elegida: solo se ofrecen pagos del mismo monto (de cualquier casa)
+        const lib = pagosLibres(casa).filter(x => casa || igual(x.monto, m.credito)).sort(ordenarPor(m));
+        const hayIgual = !!casa && lib.some(x => igual(x.monto, m.credito));
+        card.querySelector('.bp').innerHTML = lib.map(x => `<option value="${x.id}">${esc(x.casaId)} · ${fFecha(x.fecha)} · ${fmt(x.monto)}${igual(x.monto, m.credito) ? ' ✓' : ''}</option>`).join('')
+          + `<option value="nuevo" ${hayIgual ? '' : 'selected'}>➕ Registrar pago nuevo de ${fmt(m.credito)}</option>`;
+      };
+      card.querySelector('.bc').onchange = llenar; llenar();
+      card.querySelector('.bp').onchange = e => {
+        const p = S.comps.find(x => x.id === e.target.value);
+        if (p && card.querySelector('.bc').value !== p.casaId) { card.querySelector('.bc').value = p.casaId; llenar(); card.querySelector('.bp').value = p.id; }
+      };
+      card.querySelector('.bok').onclick = async ev => {
+        const casa = card.querySelector('.bc').value, pid = card.querySelector('.bp').value;
+        if (!casa) return toast('Elegí la casa');
+        ev.target.disabled = true;
+        try {
+          if (pid === 'nuevo') {
+            const aplicaA = card.querySelector('.bx').value;
+            const ref = await addDoc(collection(db, 'comprobantes'), { casaId: casa, uid: S.user.uid, imgId: '', hash: '', estado: 'conciliado', monto: m.credito,
+              meses: aplicaA ? 0 : Math.max(1, Math.round(m.credito / (expensaHoy() || m.credito))), aplicaA, fecha: m.fecha, motivo: '', origen: 'banco', bancoId: m.id, creado: serverTimestamp(), resueltoEn: serverTimestamp() });
+            await updateDoc(doc(db, 'banco', m.id), { estado: 'conciliado', tipoVinc: 'comp', vincId: ref.id, casaId: casa });
+            notificar('resolucion', ref.id);
+          } else {
+            const b = writeBatch(db);
+            b.update(doc(db, 'banco', m.id), { estado: 'conciliado', tipoVinc: 'comp', vincId: pid, casaId: casa });
+            b.update(doc(db, 'comprobantes', pid), { estado: 'conciliado', bancoId: m.id });
+            await b.commit();
+          }
+          const ks = clavesMov(m); if (ks.length) updateDoc(doc(db, 'casas', casa), { claves: arrayUnion(...ks) }).catch(() => {});
+          toast('Conciliado con ' + casa);
+        } catch (e) { ev.target.disabled = false; toast('Error: ' + e.message, 5000); }
+      };
+    } else {
+      card.querySelector('.bok').onclick = async ev => {
+        const gid = card.querySelector('.bg').value, categoria = card.querySelector('.bcat').value;
+        ev.target.disabled = true;
+        try {
+          if (gid === 'nuevo') {
+            const saldoNuevo = r2(saldo() - m.debito);
+            const ref = await addDoc(collection(db, 'egresos'), { fecha: m.fecha, categoria, monto: m.debito, detalle: card.querySelector('.bdet').value.trim(), imgId: '', estado: 'conciliado', bancoId: m.id, creado: serverTimestamp() });
+            await updateDoc(doc(db, 'banco', m.id), { estado: 'conciliado', tipoVinc: 'egreso', vincId: ref.id });
+            notificar('gasto', ref.id, { saldo: saldoNuevo });
+          } else {
+            const b = writeBatch(db);
+            b.update(doc(db, 'banco', m.id), { estado: 'conciliado', tipoVinc: 'egreso', vincId: gid });
+            b.update(doc(db, 'egresos', gid), { estado: 'conciliado', bancoId: m.id });
+            await b.commit();
+          }
+          const k = benefKey(m);
+          if (k.length > 3) await setDoc(doc(db, 'config', 'general'), { benef: [...(cfg().benef || []).filter(x => x.k !== k), { k, cat: categoria }] }, { merge: true });
+          toast('Gasto conciliado');
+        } catch (e) { ev.target.disabled = false; toast('Error: ' + e.message, 5000); }
+      };
+    }
+    card.querySelector('.bign').onclick = async () => {
+      const motivo = prompt('Ignorar este movimiento (no es del condominio o ya se compensa con otro).\nMotivo (opcional):');
+      if (motivo === null) return;
+      await updateDoc(doc(db, 'banco', m.id), { estado: 'ignorado', motivo: motivo.trim() });
+    };
+  });
+  $$('[data-des]', cont).forEach(btn => btn.onclick = async () => {
+    const m = S.banco.find(x => x.id === btn.dataset.des); if (!m) return;
+    if (!confirm('¿Deshacer? El movimiento vuelve a "por resolver". El pago o gasto vinculado no se borra.')) return;
+    const b = writeBatch(db);
+    b.update(doc(db, 'banco', m.id), { estado: 'pendiente', tipoVinc: '', vincId: '', casaId: '', motivo: '' });
+    if (m.tipoVinc === 'comp' && S.comps.some(x => x.id === m.vincId)) b.update(doc(db, 'comprobantes', m.vincId), { estado: 'aprobado', bancoId: '' });
+    if (m.tipoVinc === 'egreso' && S.egresos.some(x => x.id === m.vincId)) b.update(doc(db, 'egresos', m.vincId), { estado: 'registrado', bancoId: '' });
+    await b.commit();
+  });
 }
 
 // ---------- reportes ----------
@@ -759,8 +1119,9 @@ function armarReporte(tipo, d, h, casaId) {
   const enRango = f => !!f && (!d || f >= d) && (!h || f <= h);
   const rango = `${fFecha(d) || 'inicio'} al ${fFecha(h) || 'hoy'}`;
   const ing = aprobados(S.comps).filter(x => enRango(x.fecha));
-  const egr = S.egresos.filter(x => enRango(x.fecha));
-  const conceptoIng = x => `Expensa ${x.casaId}${x.meses > 1 ? ' (×' + x.meses + ')' : ''}`;
+  const egr = vigentes(S.egresos).filter(x => enRango(x.fecha));
+  const nomExtra = k => (c.extras || []).find(x => claveExtra(x) === k)?.detalle || 'Cuota extraordinaria';
+  const conceptoIng = x => x.aplicaA ? `${nomExtra(x.aplicaA)} ${x.casaId}` : `Expensa ${x.casaId}${x.meses > 1 ? ' (×' + x.meses + ')' : ''}`;
   if (tipo === 'categoria') {
     const tot = suma(egr), map = {};
     egr.forEach(e => { const k = e.categoria || 'Sin categoría'; map[k] = map[k] || { n: 0, m: 0 }; map[k].n++; map[k].m = r2(map[k].m + (+e.monto || 0)); });
@@ -770,7 +1131,7 @@ function armarReporte(tipo, d, h, casaId) {
       pie: [['Total gastos', '', tot, ''], ['Total ingresos', '', ti, ''], ['Resultado del período', '', r2(ti - tot), '']] };
   }
   if (tipo === 'movimientos') {
-    let s = r2((+c.saldoInicial || 0) + suma(aprobados(S.comps).filter(x => x.fecha && d && x.fecha < d)) - suma(S.egresos.filter(x => x.fecha && d && x.fecha < d)));
+    let s = r2((+c.saldoInicial || 0) + suma(aprobados(S.comps).filter(x => x.fecha && d && x.fecha < d)) - suma(vigentes(S.egresos).filter(x => x.fecha && d && x.fecha < d)));
     const saldoIni = s;
     const movs = [...ing.map(x => ({ f: x.fecha, t: 'Ingreso', c: conceptoIng(x), i: +x.monto, e: 0, o: tsMs(x) })),
       ...egr.map(x => ({ f: x.fecha, t: 'Gasto', c: x.categoria + (x.detalle ? ' – ' + x.detalle : ''), i: 0, e: +x.monto, o: tsMs(x) }))]
@@ -800,7 +1161,7 @@ function armarReporte(tipo, d, h, casaId) {
   if (!casa) return { titulo: 'Cuenta corriente', sub: '', cols: [], tip: [], filas: [], pie: [] };
   const cu = cuenta(c, casa, S.comps);
   const movs = [...cu.cargos.map(x => ({ f: x.tipo === 'inicial' ? c.inicioMes + '-01' : x.mes + '-01', c: x.concepto, d: x.monto, h: 0, o: x.tipo === 'inicial' ? 0 : 1 })),
-    ...cu.pagos.map(p => ({ f: p.fecha, c: 'Pago' + (p.meses > 1 ? ' (×' + p.meses + ')' : ''), d: 0, h: +p.monto, o: 2 }))]
+    ...cu.pagos.map(p => ({ f: p.fecha, c: 'Pago' + (p.aplicaA ? ' ' + ((c.extras || []).find(x => claveExtra(x) === p.aplicaA)?.detalle || 'cuota extra') : p.meses > 1 ? ' (×' + p.meses + ')' : ''), d: 0, h: +p.monto, o: 2 }))]
     .sort((a, b) => (a.f || '').localeCompare(b.f || '') || a.o - b.o);
   let s = (+casa.deudaInicial < 0) ? r2(+casa.deudaInicial) : 0;
   const filas = movs.map(m => { s = r2(s + m.d - m.h); return [m.f, m.c, m.d || '', m.h || '', s]; });

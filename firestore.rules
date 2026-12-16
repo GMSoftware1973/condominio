@@ -44,6 +44,11 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    // movimientos importados del extracto bancario: solo el administrador
+    match /banco/{id} {
+      allow read, write: if isAdmin();
+    }
+
     match /imagenes/{id} {
       // comprobantes de pago: solo la casa dueña y el admin; fotos de gastos (publica): todos
       allow read: if isAdmin() || (isMember() && (resource.data.publica == true || resource.data.casaId == miCasa()));
