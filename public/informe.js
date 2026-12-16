@@ -19,9 +19,10 @@ async function jsPDF() {
 
 // Texto del pie según el estado de la conciliación al publicar
 export function textoBanco(b) {
-  if (!b) return 'Todavía no se importó ningún extracto del banco.';
-  return b.conciliado ? `Saldo conciliado con el extracto del banco al ${fFecha(b.fecha)}.`
-    : `Último extracto del banco importado al ${fFecha(b.fecha)} (con diferencias pendientes de conciliar).`;
+  if (!b) return 'Sin extracto verificado para este mes.';
+  if (b.conciliado) return `Saldo conciliado con el extracto del banco al ${fFecha(b.fecha)}.`;
+  if (b.diferencia === 0) return `Saldo coincidente al ${fFecha(b.fecha)} · Operaciones sin verificar.`;
+  return `Extracto al ${fFecha(b.fecha)} · Diferencias pendientes de conciliar.`;
 }
 
 const VERDE = [31, 95, 74], GRIS = [107, 118, 114], ROJO = [192, 57, 43], LINEA = [223, 229, 226];
@@ -37,7 +38,7 @@ export async function pdfInforme(D) {
   doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(16);
   doc.text(String(D.nombre || 'Condominio'), M, 12);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(12);
-  doc.text('Informe de ' + mesLargo(D.mes), M, 20);
+  doc.text((D.avance ? 'Avance de ' : 'Informe de ') + mesLargo(D.mes) + (D.version ? ' · v' + D.version : ''), M, 20);
   doc.setFontSize(9); doc.text('Fecha de emisión: ' + fFecha(D.emitido), W - M, 20, { align: 'right' });
   y = 35;
 
@@ -71,7 +72,7 @@ export async function pdfInforme(D) {
   titulo('Ingresos del mes');
   tabla({
     head: [['Concepto', 'Monto Bs']],
-    body: [['Expensas', fmt(D.ingresos.expensas)], ['Cuotas extraordinarias', fmt(D.ingresos.extras)], ['Otros', fmt(D.ingresos.otros)]],
+    body: [['Expensas', fmt(D.ingresos.expensas)], ['Cuotas extraordinarias', fmt(D.ingresos.extras)], [D.v >= 2 ? 'Anticipos y otros' : 'Otros', fmt(D.ingresos.otros)]],
     foot: [['Total ingresos', fmt(D.ingresos.total)]],
     columnStyles: { 1: { ...der, cellWidth: 40 } }, footStyles: { ...base.footStyles, halign: 'left' },
     didParseCell: h => { if (h.column.index === 1) h.cell.styles.halign = 'right'; }
@@ -95,7 +96,7 @@ export async function pdfInforme(D) {
   });
 
   // ----- estado por casa -----
-  titulo('Estado de cuenta por casa al cierre del mes');
+  titulo(D.avance ? 'Estado de cuenta por casa a la fecha de emisión' : 'Estado de cuenta por casa al cierre del mes');
   const casas = D.casas || [];
   const rojo = r => r.total > 0.004;
   tabla({
@@ -133,4 +134,4 @@ export async function pdfInforme(D) {
   return doc;
 }
 
-export const nombreArchivo = D => `Informe_${mesLargo(D.mes).replace(' ', '_')}.pdf`;
+export const nombreArchivo = D => `Informe_${mesLargo(D.mes).replace(' ', '_')}${D.version ? '_v' + D.version : ''}.pdf`;

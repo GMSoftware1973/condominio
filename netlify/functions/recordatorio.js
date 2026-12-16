@@ -4,10 +4,9 @@
 // Se puede apagar desde la app: Más → Configuración → "Recordatorio automático de pago".
 // Para probarla: Netlify → Functions → recordatorio → "Run now" (no repite si ya se envió ese mismo día).
 // El horario está en netlify.toml ([functions."recordatorio"] schedule).
-const push = require('../lib/push.js');
-const { cuenta, fmt, r2 } = require('../../public/calc.js');   // esbuild lo convierte (es un módulo ES de la app)
+const { cuenta, fmt, r2, hoy } = require('../../public/calc.js');   // esbuild lo convierte (es un módulo ES de la app)
 
-const hoyBolivia = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' }); // AAAA-MM-DD
+const hoyBolivia = hoy;
 
 async function recordar(db, admin, enviar, fecha = hoyBolivia()) {
   const cfgRef = db.doc('config/general');
@@ -21,21 +20,21 @@ async function recordar(db, admin, enviar, fecha = hoyBolivia()) {
   const mes = fecha.slice(0, 7);
   const comps = (await db.collection('comprobantes').get()).docs.map(d => ({ id: d.id, ...d.data() }));
   const casas = (await db.collection('casas').get()).docs.map(d => ({ id: d.id, ...d.data() }));
-  const deudores = casas.map(k => ({ id: k.id, cu: cuenta(cfg, k, comps, mes) })).filter(x => x.cu.deuda > 0.004)
+  const deudores = casas.map(k => ({ id: k.id, cu: cuenta(cfg, k, comps, mes, fecha) })).filter(x => x.cu.deuda > 0.004)
     .sort((a, b) => a.id.localeCompare(b.id, 'es', { numeric: true }));
 
-  // marca el día antes de enviar, así un reintento no duplica avisos
-  await cfgRef.set({ ultimoRecordatorio: fecha }, { merge: true });
-  if (!deudores.length) return { casas: 0, enviados: 0 };
-
-  const detalle = {};
-  deudores.forEach(x => { detalle[x.id] = { deuda: r2(x.cu.deuda), meses: x.cu.mesesAdeudados }; });
-  const aviso = await db.collection('avisos').add({
-    titulo: 'Recordatorio de pago',
-    texto: 'Tenés un saldo pendiente con el condominio. El detalle está en "Mi casa" y podés subir tu comprobante desde "Subir". Si ya pagaste, no tomes en cuenta este aviso.',
-    todas: false, casas: deudores.map(x => x.id), detalle, tipo: 'recordatorio', automatico: true,
-    creado: admin.firestore.FieldValue.serverTimestamp()
-  });
+  const lote = db.batch();
+  lote.update(cfgRef, { ultimoRecordatorio: fecha });
+  for (const x of deudores) {
+    lote.set(db.collection('avisos').doc('recordatorio-' + fecha + '-' + x.id), {
+      titulo: 'Recordatorio de pago',
+      texto: 'Tenés un saldo pendiente. Revisá Mi casa para ver el detalle o enviar tu comprobante. Si ya pagaste, no tomes en cuenta este aviso.',
+      todas: false, casas: [x.id], tipo: 'recordatorio', automatico: true,
+      detalle: { [x.id]: { deuda: r2(x.cu.deuda), meses: x.cu.mesesAdeudados } },
+      creado: admin.firestore.FieldValue.serverTimestamp()
+    });
+  }
+  await lote.commit();
   let enviados = 0;
   for (const x of deudores) {
     const meses = x.cu.mesesAdeudados;
@@ -46,12 +45,13 @@ async function recordar(db, admin, enviar, fecha = hoyBolivia()) {
     });
     enviados += r.enviados;
   }
-  return { casas: deudores.length, enviados, avisoId: aviso.id };
+  return { casas: deudores.length, enviados };
 }
 
 exports.recordar = recordar;
 exports.handler = async () => {
   try {
+    const push = require('../lib/push.js');
     const admin = push.init();
     const r = await recordar(admin.firestore(), admin, push.enviar);
     console.log('recordatorio:', JSON.stringify(r));

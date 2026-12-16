@@ -29,15 +29,26 @@ exports.handler = async (event) => {
     const esStaff = esAdmin || yo.rol === 'operador';   // el operador puede notificar gastos, pagos y avisos
     const b = JSON.parse(event.body || '{}');
 
+    if (b.action === 'libro' && yo.rol === 'casa') {
+      const docs = await db.collection('comprobantes').where('estado', 'in', ['aprobado', 'conciliado'])
+        .select('fecha','monto','casaId','estado','aplicaA','meses').get();
+      return json(200, { pagos: docs.docs.map(d => d.data()).filter(p => p.casaId !== yo.casaId) });
+    }
     if (b.action === 'notificar') return json(200, await notificar(db, yo, esAdmin, esStaff, b));
     if (!esAdmin) return json(403, { error: 'Solo el administrador' });
-    if (b.action === 'crearCasa') return json(200, await crearCasa(db, auth, b));
-    if (b.action === 'crearLote') return json(200, await crearLote(db, auth, b));
-    if (b.action === 'resetPin') return json(200, await resetPin(db, auth, b));
-    if (b.action === 'crearOperador') return json(200, await crearOperador(db, auth, b));
-    if (b.action === 'claveOperador') return json(200, await claveOperador(db, auth, b));
-    if (b.action === 'borrarOperador') return json(200, await borrarOperador(db, auth, b));
-    return json(400, { error: 'Acción desconocida' });
+    const acciones = { crearCasa, crearLote, resetPin, crearOperador, claveOperador, borrarOperador };
+    if (!Object.prototype.hasOwnProperty.call(acciones, b.action)) return json(400, { error: 'Acción desconocida' });
+    const resultado = await acciones[b.action](db, auth, b);
+    try {
+      await db.collection('historial').add({ uid: dec.uid, rol: yo.rol, usuario: dec.email || dec.uid,
+        creado: admin.firestore.FieldValue.serverTimestamp(),
+        cambios: [{ accion: b.action, ruta: String(b.casaId || b.usuario || b.uid || 'casas') }] });
+    } catch (e) {
+      // No perder un PIN recién generado si falla el registro auxiliar.
+      console.error('Error de historial', e.code);
+      return json(200, { ...resultado, avisoHistorial: true });
+    }
+    return json(200, resultado);
   } catch (e) {
     console.error(e);
     return json(e instanceof ErrorUsuario ? 400 : 500, { error: e.message || 'Error' });

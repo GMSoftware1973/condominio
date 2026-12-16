@@ -40,7 +40,7 @@ service cloud.firestore {
       allow read: if isMember();
       allow write: if isAdmin();
       allow create: if isOper()
-        && request.resource.data.keys().hasOnly(['fecha', 'categoria', 'monto', 'detalle', 'imgId', 'estado', 'cargadoPor', 'creado'])
+        && request.resource.data.keys().hasOnly(['fecha', 'categoria', 'monto', 'proveedor', 'detalle', 'imgId', 'estado', 'cargadoPor', 'creado'])
         && request.resource.data.estado == 'registrado'
         && request.resource.data.cargadoPor == request.auth.uid
         && request.resource.data.monto is number && request.resource.data.monto > 0;
@@ -51,8 +51,14 @@ service cloud.firestore {
         && cambia().hasOnly(['estado', 'motivo', 'anuladoEn', 'bancoId']);
     }
 
-    match /comprobantes/{id} {
+    match /actividad/pagos {
       allow read: if isMember();
+      allow create, update: if isStaff() && request.resource.data.keys().hasOnly(['fecha'])
+        && request.resource.data.fecha == request.time;
+    }
+
+    match /comprobantes/{id} {
+      allow read: if isStaff() || (isMember() && resource.data.casaId == miCasa());
       // pago manual cargado por el operador: queda aprobado (como cuando lo carga el admin)
       allow create: if isOper()
         && request.resource.data.keys().hasOnly(['casaId', 'uid', 'imgId', 'hash', 'estado', 'monto', 'meses', 'aplicaA', 'fecha', 'motivo', 'origen', 'cargadoPor', 'creado', 'resueltoEn'])
@@ -73,10 +79,26 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // avisos de difusión: los envía el admin o el operador, los leen todos los copropietarios
     match /avisos/{id} {
-      allow read: if isMember();
-      allow write: if isStaff();
+      allow read: if isStaff() || (isMember() &&
+        (resource.data.todas == true || miCasa() in resource.data.casas));
+      allow create: if isStaff() && (!('informe' in request.resource.data) || isAdmin());
+      allow update: if isStaff() && !('informe' in resource.data) && !('informe' in request.resource.data);
+      allow delete: if isStaff() && !('informe' in resource.data);
+    }
+
+    match /cierres/{mes} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.version == (!exists(/databases/$(database)/documents/cierres/$(mes)) ? 1 : resource.data.version + 1)
+        && getAfter(/databases/$(database)/documents/avisos/$(request.resource.data.aviso)).data.informe.mes == mes;
+    }
+
+    match /historial/{id} {
+      allow read: if isAdmin();
+      allow create: if isStaff() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.rol == perfil().rol && request.resource.data.creado == request.time
+        && request.resource.data.cambios is list;
     }
 
     // CI y nombres de propietarios/inquilinos de cada casa y lo aprendido del banco: solo el administrador

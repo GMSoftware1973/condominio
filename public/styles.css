@@ -124,3 +124,13 @@ details summary{cursor:pointer;color:var(--bad);margin-top:12px}
 .modal li{margin:6px 0}
 .paginas{display:flex;flex-direction:column;gap:10px}
 .pagina-pdf{width:100%;height:auto;border:1px solid var(--bd);border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.08);background:#fff}
+
+.balance{background:var(--pri);color:white;padding:18px}
+.balance .big{font-variant-numeric:tabular-nums;font-size:clamp(25px,7vw,34px)}
+.balance p{font-size:13px;color:#dbf3e8;margin:5px 0 12px;border-bottom:1px solid #ffffff40;padding-bottom:12px}
+.balance .row{margin:4px 0;font-variant-numeric:tabular-nums}
+progress{display:block;width:100%;height:14px;accent-color:var(--pri2);margin:10px 0}
+summary{cursor:pointer;font-weight:600}
+details.card{overflow-wrap:anywhere}
+details[open] summary{margin-bottom:10px}
+.btn[hidden]{display:none}

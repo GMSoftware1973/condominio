@@ -1,6 +1,11 @@
 // Cálculos puros (sin Firebase) — deuda por casa, saldo teórico, fechas.
 const p2 = n => String(n).padStart(2, '0');
-export const hoy = () => { const d = new Date(); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); };
+const calendario = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/La_Paz' });
+export const hoy = () => calendario.format(new Date());
+export const enPeriodo = (cfg, fecha, hasta = hoy()) =>
+  typeof fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fecha) &&
+  fecha >= (cfg.inicioMes || '') + '-01' && fecha <= hasta &&
+  Number.isFinite(Date.parse(fecha)) && new Date(fecha).toISOString().slice(0,10) === fecha;
 export const mesActual = () => hoy().slice(0, 7);
 export function addMes(m, k) {
   let [y, mo] = m.split('-').map(Number);
@@ -27,7 +32,7 @@ export const vigentes = egresos => egresos.filter(e => e.estado !== 'anulado');
 export const suma = (arr, k = 'monto') => r2(arr.reduce((s, x) => s + (+x[k] || 0), 0));
 
 // Cuenta corriente de una casa. Los pagos se aplican a los cargos más viejos primero.
-export function cuenta(cfg, casa, comps, hastaMes = mesActual()) {
+export function cuenta(cfg, casa, comps, hastaMes = mesActual(), hasta = hastaMes === mesActual() ? hoy() : hastaMes + '-31') {
   const cargos = [];
   const di = +casa.deudaInicial || 0;
   if (di > 0) cargos.push({ mes: '0000-00', concepto: 'Deuda al inicio', monto: di, tipo: 'inicial' });
@@ -41,8 +46,8 @@ export function cuenta(cfg, casa, comps, hastaMes = mesActual()) {
         cargos.push({ mes: x.mes, concepto: x.detalle || 'Cuota extraordinaria', monto: +x.monto, tipo: 'extra', key: claveExtra(x) });
     }
   }
-  cargos.sort((a, b) => a.mes < b.mes ? -1 : a.mes > b.mes ? 1 : (a.tipo === 'expensa' ? -1 : 1));
-  const pagos = aprobados(comps).filter(c => c.casaId === casa.id);
+  cargos.sort((a, b) => a.mes < b.mes ? -1 : a.mes > b.mes ? 1 : (a.tipo === b.tipo ? 0 : a.tipo === 'expensa' ? -1 : 1));
+  const pagos = aprobados(comps).filter(c => c.casaId === casa.id && enPeriodo(cfg, c.fecha, hasta));
   const pagado = r2(suma(pagos) + (di < 0 ? -di : 0));
   cargos.forEach(c => { c.pagado = 0; });
   // 1) pagos dirigidos a un cargo puntual (ej. cuota extraordinaria); 2) el resto, a lo más viejo
@@ -55,11 +60,8 @@ export function cuenta(cfg, casa, comps, hastaMes = mesActual()) {
     }
     disp = r2(disp + m);
   }
-  // los pagos comunes cubren primero expensas y deuda inicial; las cuotas extraordinarias
-  // se cubren con pagos dirigidos a ellas, o al final si sobra saldo a favor
   const aplicar = c => { const a = Math.min(disp, r2(c.monto - c.pagado)); c.pagado = r2(c.pagado + a); disp = r2(disp - a); };
-  cargos.filter(c => c.tipo !== 'extra').forEach(aplicar);
-  cargos.filter(c => c.tipo === 'extra').forEach(aplicar);
+  cargos.forEach(aplicar);
   const total = suma(cargos);
   const deuda = r2(total - pagado); // negativo = saldo a favor
   const impagos = cargos.filter(c => c.pagado < c.monto - 0.004);
@@ -72,8 +74,69 @@ export function cuenta(cfg, casa, comps, hastaMes = mesActual()) {
 
 // Saldo teórico = saldo inicial + pagos aprobados − egresos (opcional: hasta una fecha inclusive)
 export function saldoTeorico(cfg, comps, egresos, hasta) {
-  const ok = f => !hasta || (f || '') <= hasta;
+  const fin = hasta || hoy();
+  const ok = f => enPeriodo(cfg, f, fin);
   const ing = suma(aprobados(comps).filter(c => ok(c.fecha)));
   const egr = suma(vigentes(egresos).filter(e => ok(e.fecha)));
   return r2((+cfg.saldoInicial || 0) + ing - egr);
+}
+
+// Una coincidencia debe ser única en ambos sentidos.
+export function coincidencias(movs, pagos, gastos, sugerir) {
+  const opciones = movs.filter(m => m.estado === 'pendiente').map(m => {
+    const ingreso = m.credito > 0;
+    const casa = ingreso && sugerir(m);
+    const candidatos = (ingreso ? pagos : gastos).filter(x =>
+      (!ingreso || (casa && x.casaId === casa)) &&
+      r2(x.monto) === r2(ingreso ? m.credito : m.debito) &&
+      Math.abs(Date.parse(x.fecha) - Date.parse(m.fecha)) <= (ingreso ? 45 : 30) * 86400000);
+    return { m, candidatos };
+  });
+  return opciones.filter(({ candidatos: c }) => c.length === 1 &&
+    opciones.filter(o => o.candidatos.includes(c[0])).length === 1)
+    .map(({ m, candidatos }) => [m, candidatos[0]]);
+}
+
+export function cuadre(cfg, pagos, gastos, banco, mes) {
+  const corte = cfg.banco;
+  if (!corte || !enPeriodo(cfg, corte.fecha) || (mes && !corte.fecha.startsWith(mes))) return null;
+  const dentro = x => enPeriodo(cfg, x.fecha, corte.fecha);
+  const registros = [
+    ...aprobados(pagos).filter(dentro).map(x => ({...x, tipo:'comp'})),
+    ...vigentes(gastos).filter(dentro).map(x => ({...x, tipo:'egreso'}))
+  ];
+  const movimientos = banco.filter(dentro);
+  const porId = new Map(movimientos.map(m => [m.id,m]));
+  const verificados = new Set();
+  for (const x of registros) {
+    const m = porId.get(x.bancoId);
+    if (m && m.estado === 'conciliado' && x.estado === 'conciliado' && m.vincId === x.id &&
+        m.tipoVinc === x.tipo && (x.tipo !== 'comp' || !m.casaId || x.casaId === m.casaId) &&
+        r2(x.monto) === r2(x.tipo === 'comp' ? m.credito : m.debito)) verificados.add(m.id);
+  }
+  const pendientes = movimientos.length - verificados.size;
+  const sinVinculo = registros.length - verificados.size;
+  const diferencia = r2(corte.saldo - saldoTeorico(cfg, pagos, gastos, corte.fecha));
+  return { fecha: corte.fecha, saldo: corte.saldo, pendientes, sinVinculo, diferencia,
+    conciliado: !diferencia && !pendientes && !sinVinculo };
+}
+
+// Comparar el mismo conjunto de cargos con y sin los cobros del mes evita
+// contar anticipos anteriores como dinero ingresado este mes.
+export function ingresosMes(cfg, casas, pagos, mes) {
+  const fin = mes === mesActual() ? hoy() : mes + '-31';
+  const validos = aprobados(pagos).filter(p => enPeriodo(cfg, p.fecha, fin));
+  const previos = validos.filter(p => p.fecha < mes + '-01');
+  const total = suma(validos.filter(p => p.fecha.startsWith(mes)));
+  let extras = 0, expensas = 0;
+  for (const casa of casas) {
+    const antes = cuenta(cfg, casa, previos, mes, fin);
+    const ahora = cuenta(cfg, casa, validos, mes, fin);
+    ahora.cargos.forEach((x, i) => {
+      const diferencia = x.pagado - antes.cargos[i].pagado;
+      if (x.tipo === 'extra') extras += diferencia;
+      else expensas += diferencia;
+    });
+  }
+  return { expensas:r2(expensas), extras:r2(extras), otros:r2(total-expensas-extras), total };
 }
