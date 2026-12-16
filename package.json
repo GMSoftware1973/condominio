@@ -1,0 +1,9 @@
+{
+  "name": "condominio-expensas",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PWA de administración de expensas del condominio (Netlify + Firebase)",
+  "dependencies": {
+    "firebase-admin": "^12.7.0"
+  }
+}
