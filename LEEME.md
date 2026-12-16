@@ -41,4 +41,7 @@ netlify.toml, package.json
 - Los comprobantes se guardan comprimidos (~150 KB) dentro de Firestore: no hace falta Firebase Storage ni plan Blaze.
 - Conciliación: Más → Conciliar con el banco → subir el .xls del Banco Mercantil tal cual. Cada movimiento se guarda una vez (Cod. Bca.), se empareja solo lo seguro (misma casa + mismo monto + fecha cercana) y el resto se resuelve a mano. El sistema aprende el CI/nombre de quien deposita (→ casa) y el beneficiario de cada débito (→ categoría).
 - Al actualizar desde una versión anterior: volver a publicar `firestore.rules` (colecciones `banco` y `avisos`).
+- **Operadores** (Más → Usuarios operadores): usuario + contraseña propios. Pueden registrar gastos (y anular los que aún no se conciliaron), crear categorías nuevas, registrar pagos manuales y enviar avisos. No pueden aprobar comprobantes, conciliar, tocar casas/PINs ni la configuración: lo controlan `firestore.rules` y la función `api.js`, no solo la pantalla. Entran escribiendo su usuario (ej. `tesorero`) y su contraseña.
+- **Descartar una conciliación** (Más → Conciliar con el banco → abajo de todo): borra los movimientos importados, el saldo del extracto y lo creado desde ese extracto; los pagos y gastos cargados a mano vuelven a "aprobado"/"registrado".
+- Al actualizar a la versión con operadores: volver a publicar `firestore.rules`.
 - Avisos: Más → Enviar aviso (todas / con deuda / elegir casas). Los copropietarios los ven en la pestaña Avisos y reciben push.

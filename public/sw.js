@@ -1,6 +1,6 @@
 // Service worker: caché del shell, "Compartir" (share target) y notificaciones push.
-const CACHE = 'condo-v1';
-const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/calc.js', '/config.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
+const CACHE = 'condo-v2';
+const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/calc.js', '/iconos.js', '/config.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {}));
