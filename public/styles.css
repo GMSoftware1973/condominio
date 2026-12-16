@@ -83,3 +83,5 @@ details summary{cursor:pointer;color:var(--bad);margin-top:12px}
 .ok-grande{text-align:center;padding:24px 10px;background:#fff;border:1px solid var(--bd);border-radius:14px;margin-bottom:12px}
 .ok-grande div{font-size:52px}
 .ok-grande b{font-size:19px;display:block;margin-top:6px}
+.xt{border:1px solid var(--bd);border-radius:10px;padding:4px 10px 10px;margin-top:10px}
+.sticky-save{position:sticky;bottom:calc(66px + env(safe-area-inset-bottom));z-index:4;box-shadow:0 4px 14px rgba(0,0,0,.18)}

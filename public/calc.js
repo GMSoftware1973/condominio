@@ -55,7 +55,11 @@ export function cuenta(cfg, casa, comps, hastaMes = mesActual()) {
     }
     disp = r2(disp + m);
   }
-  for (const c of cargos) { const a = Math.min(disp, r2(c.monto - c.pagado)); c.pagado = r2(c.pagado + a); disp = r2(disp - a); }
+  // los pagos comunes cubren primero expensas y deuda inicial; las cuotas extraordinarias
+  // se cubren con pagos dirigidos a ellas, o al final si sobra saldo a favor
+  const aplicar = c => { const a = Math.min(disp, r2(c.monto - c.pagado)); c.pagado = r2(c.pagado + a); disp = r2(disp - a); };
+  cargos.filter(c => c.tipo !== 'extra').forEach(aplicar);
+  cargos.filter(c => c.tipo === 'extra').forEach(aplicar);
   const total = suma(cargos);
   const deuda = r2(total - pagado); // negativo = saldo a favor
   const impagos = cargos.filter(c => c.pagado < c.monto - 0.004);

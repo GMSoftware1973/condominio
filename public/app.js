@@ -755,7 +755,11 @@ function vCasas() {
 function vConfig() {
   const c = cfg();
   const filaExp = (e = {}) => `<tr><td><input type="month" class="xd" value="${esc(e.desde || '')}"></td><td><input type="number" step="0.01" class="xm" value="${e.monto ?? ''}" style="width:100px"></td><td><button class="btn xq">✕</button></td></tr>`;
-  const filaExt = (e = {}) => `<tr data-xid="${e.mes ? esc(claveExtra(e)) : ''}"><td><input type="month" class="yd" value="${esc(e.mes || '')}"></td><td><input type="number" step="0.01" class="ym" value="${e.monto ?? ''}" style="width:90px"></td><td><input class="yt" value="${esc(e.detalle || '')}" placeholder="Detalle"></td><td><button class="btn yq">✕</button></td></tr>`;
+  const filaExt = (e = {}, existe = false) => `<div class="xt" data-xid="${existe ? esc(claveExtra(e)) : ''}">
+      <label>Detalle<input class="yt" value="${esc(e.detalle || '')}" placeholder="Ej.: Abogado"></label>
+      <div class="grid2"><label>Se cobra en<input type="month" class="yd" value="${esc(e.mes || '')}"></label>
+      <label>Bs por casa<input type="number" inputmode="decimal" step="0.01" class="ym" value="${e.monto ?? ''}"></label></div>
+      <div class="grid2"><button class="btn primary yok">✓ Guardar</button><button class="btn yq">Eliminar</button></div></div>`;
   view().innerHTML = `
     <h2>Configuración</h2>
     <div class="card">
@@ -769,25 +773,52 @@ function vConfig() {
       <button class="btn" id="gexpa" style="margin-top:8px">+ Cambio de valor</button>
     </div>
     <div class="card"><h3>Cuotas extraordinarias</h3>
-      <table id="gext"><tr><th>Mes</th><th>Bs por casa</th><th>Detalle</th><th></th></tr>${c.extras.map(filaExt).join('')}</table>
+      <div class="mut">Se cobran a todas las casas desde el mes indicado. Cada una se guarda con su botón ✓.</div>
+      <div id="gext">${c.extras.map(x => filaExt(x, true)).join('')}</div>
       <button class="btn" id="gexta" style="margin-top:8px">+ Cuota extraordinaria</button>
     </div>
     <div class="card"><h3>Categorías de gasto</h3>
       <textarea id="gcat" style="width:100%" rows="7">${esc(c.categorias.join('\n'))}</textarea>
       <div class="mut">Una por línea.</div>
     </div>
-    <button id="gg" class="btn primary block lg">Guardar configuración</button>
+    <button id="gg" class="btn primary block lg sticky-save">Guardar configuración</button>
     <div class="card" style="margin-top:24px;border-color:var(--bad)"><h3 style="color:var(--bad)">Zona peligrosa</h3>
       <p class="mut">Borra <b>todos</b> los pagos, gastos y comprobantes. Quedan las casas, los PINs y esta configuración. No se puede deshacer.</p>
       <button id="greset" class="btn danger block">Borrar todos los movimientos</button></div>`;
-  const enlazar = () => { $$('.xq').forEach(b => b.onclick = () => b.closest('tr').remove()); $$('.yq').forEach(b => b.onclick = () => b.closest('tr').remove()); };
+  // lee las cuotas de pantalla; el id se conserva para que los pagos dirigidos sigan apuntando a su cuota
+  const leerExtras = () => $$('#gext .xt').map(el => {
+    if (!el.dataset.xid) el.dataset.xid = 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    return { id: el.dataset.xid, mes: el.querySelector('.yd').value, monto: r2(el.querySelector('.ym').value), detalle: el.querySelector('.yt').value.trim() };
+  });
+  const guardarExtras = async () => {
+    const ex = leerExtras();
+    const mal = ex.find(e => !e.mes || !(e.monto > 0) || !e.detalle);
+    if (mal) { toast('Completá detalle, mes y monto de cada cuota'); return false; }
+    try {
+      await setDoc(doc(db, 'config', 'general'), { extras: ex }, { merge: true });
+      const fut = ex.find(e => e.mes > mesActual());
+      toast(fut ? `Guardado. "${fut.detalle}" se empieza a cobrar en ${mesNom(fut.mes)}` : 'Cuotas guardadas ✓', 4000);
+      return true;
+    } catch (e) { toast('Error: ' + e.message, 5000); return false; }
+  };
+  const enlazar = () => {
+    $$('.xq').forEach(b => b.onclick = () => b.closest('tr').remove());
+    $$('#gext .xt').forEach(el => {
+      el.querySelector('.yok').onclick = () => guardarExtras();
+      el.querySelector('.yq').onclick = async () => {
+        const guardada = S.cfg.extras.some(x => claveExtra(x) === el.dataset.xid);
+        if (guardada && !confirm(`¿Eliminar la cuota "${el.querySelector('.yt').value}"? Se quita el cargo de todas las casas y lo que ya pagaron pasa a cubrir expensas.`)) return;
+        el.remove();
+        if (guardada) guardarExtras();
+      };
+    });
+  };
   $('#gexpa').onclick = () => { $('#gexp tbody').insertAdjacentHTML('beforeend', filaExp({ desde: mesActual() })); enlazar(); };
-  $('#gexta').onclick = () => { $('#gext tbody').insertAdjacentHTML('beforeend', filaExt({ mes: mesActual() })); enlazar(); };
+  $('#gexta').onclick = () => { $('#gext').insertAdjacentHTML('beforeend', filaExt({ mes: mesActual() })); enlazar(); $('#gext .xt:last-child .yt').focus(); };
   enlazar();
   $('#gg').onclick = async () => {
     const expensas = $$('#gexp tr').filter(tr => tr.querySelector('.xd')).map(tr => ({ desde: tr.querySelector('.xd').value, monto: r2(tr.querySelector('.xm').value) })).filter(e => e.desde && e.monto > 0);
-    // el id se conserva para que los pagos dirigidos a una cuota sigan apuntando a ella
-    const extras = $$('#gext tr').filter(tr => tr.querySelector('.yd')).map(tr => ({ id: tr.dataset.xid || ('x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)), mes: tr.querySelector('.yd').value, monto: r2(tr.querySelector('.ym').value), detalle: tr.querySelector('.yt').value.trim() })).filter(e => e.mes && e.monto > 0);
+    const extras = leerExtras().filter(e => e.mes && e.monto > 0);
     const categorias = $('#gcat').value.split('\n').map(s => s.trim()).filter(Boolean);
     const inicioMes = $('#gi').value;
     if (!inicioMes) return toast('Poné el mes de inicio');
@@ -991,14 +1022,18 @@ function pintarBanco() {
   const pend = movs.filter(m => m.estado === 'pendiente').sort((a, b) => a.fecha.localeCompare(b.fecha) || a.orden - b.orden);
   const hechos = movs.filter(m => m.estado !== 'pendiente').sort((a, b) => b.fecha.localeCompare(a.fecha) || b.orden - a.orden).slice(0, 60);
   const casasOpts = sel => `<option value="">— elegir casa —</option>` + casasOrden().map(k => `<option ${k.id === sel ? 'selected' : ''}>${esc(k.id)}</option>`).join('');
-  const conceptoOpts = () => `<option value="">Expensas</option>` + (c.extras || []).map(x => `<option value="${esc(claveExtra(x))}">${esc(x.detalle || 'Cuota extraordinaria')}</option>`).join('');
+  const conceptoOpts = casaId => {
+    const casa = S.casas[casaId], cu = casa ? cuenta(c, casa, S.comps) : null;
+    const debe = (c.extras || []).filter(x => cu && cu.cargos.some(k => k.key === claveExtra(x) && k.pagado < k.monto - 0.004));
+    return `<option value="">Expensas</option>` + debe.map(x => `<option value="${esc(claveExtra(x))}">${esc(x.detalle || 'Cuota extraordinaria')} · ${fmt(x.monto)}</option>`).join('');
+  };
   cont.innerHTML = `<h3 style="margin:4px 2px 10px">Por resolver (${pend.length})</h3>`
     + (pend.map(m => m.credito > 0 ? `
       <div class="card" data-m="${esc(m.id)}">
         <div class="row"><b style="color:var(--ok);font-size:18px">+ ${fmt(m.credito)}</b><span class="mut">${fFecha(m.fecha)} ${esc(m.hora || '')}</span></div>
         <div><b>${esc(m.nombre || '')}</b></div><div class="mut">${esc(m.glosa || m.desc)}</div>
         <div class="grid2"><label>Casa<select class="bc">${casasOpts(casaSugerida(m))}</select></label>
-        <label>Concepto (si es nuevo)<select class="bx">${conceptoOpts()}</select></label></div>
+        <label>Concepto (si es nuevo)<select class="bx">${conceptoOpts(casaSugerida(m))}</select></label></div>
         <label>Pago<select class="bp"></select></label>
         <div class="grid2"><button class="btn primary bok">Conciliar</button><button class="btn bign">Ignorar</button></div>
       </div>` : `
@@ -1020,6 +1055,8 @@ function pintarBanco() {
     if (m.credito > 0) {
       const llenar = () => {
         const casa = card.querySelector('.bc').value;
+        const bx = card.querySelector('.bx'), antes = bx.value;
+        bx.innerHTML = conceptoOpts(casa); if ([...bx.options].some(o => o.value === antes)) bx.value = antes;
         // sin casa elegida: solo se ofrecen pagos del mismo monto (de cualquier casa)
         const lib = pagosLibres(casa).filter(x => casa || igual(x.monto, m.credito)).sort(ordenarPor(m));
         const hayIgual = !!casa && lib.some(x => igual(x.monto, m.credito));
