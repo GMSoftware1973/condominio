@@ -247,7 +247,8 @@ function suscribir() {
   S.unsub.push(onSnapshot(collection(db, 'casas'), s => { const m = {}; s.forEach(d => m[d.id] = { id: d.id, ...d.data() }); S.casas = m; llego('casas'); }, err));
   S.unsub.push(onSnapshot(collection(db, 'comprobantes'), s => { S.comps = s.docs.map(d => ({ id: d.id, ...d.data() })); llego('comps'); }, err));
   S.unsub.push(onSnapshot(collection(db, 'egresos'), s => { S.egresos = s.docs.map(d => ({ id: d.id, ...d.data() })); llego('egr'); }, err));
-  S.unsub.push(onSnapshot(collection(db, 'avisos'), s => { S.avisos = s.docs.map(d => ({ id: d.id, ...d.data() })); llego('av'); }, err));
+  // si falla (p. ej. reglas sin publicar) la app igual arranca, sin avisos
+  S.unsub.push(onSnapshot(collection(db, 'avisos'), s => { S.avisos = s.docs.map(d => ({ id: d.id, ...d.data() })); llego('av'); }, e => { err(e); S.avisos = []; llego('av'); }));
 }
 
 async function arranque() {
