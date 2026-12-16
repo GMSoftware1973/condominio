@@ -3,6 +3,7 @@
 const admin = require('firebase-admin');
 const crypto = require('crypto');
 const { init, enviar } = require('../lib/push.js');
+const { inicioReal } = require('../lib/inicio-real.js');
 
 // Deben coincidir con public/config.js
 const DOMINIO = 'condominio.local';
@@ -36,6 +37,15 @@ exports.handler = async (event) => {
     }
     if (b.action === 'notificar') return json(200, await notificar(db, yo, esAdmin, esStaff, b));
     if (!esAdmin) return json(403, { error: 'Solo el administrador' });
+    if (b.action === 'previsualizarInicio' || b.action === 'iniciarAdministracion') {
+      const sesion = await auth.verifyIdToken(tok, true);
+      try {
+        return json(200, await inicioReal(db, admin.firestore.FieldValue, sesion, b));
+      } catch (err) {
+        if (err.code) throw err;
+        throw new ErrorUsuario(err.message);
+      }
+    }
     const acciones = { crearCasa, crearLote, resetPin, crearOperador, claveOperador, borrarOperador };
     if (!Object.prototype.hasOwnProperty.call(acciones, b.action)) return json(400, { error: 'Acción desconocida' });
     const resultado = await acciones[b.action](db, auth, b);

@@ -10,6 +10,18 @@ PWA en Netlify + Firebase (Auth + Firestore) + una función de Netlify (`netlify
 4. Revisar el saldo inicial y las deudas al corte. Las operaciones anteriores al mes inicial y las posteriores a hoy quedan fuera de los cálculos. La deuda pública se identifica por casa. Los propietarios reciben el detalle de sus propios comprobantes y consultan los importes aprobados del resto al abrir el resumen o los reportes.
 5. Probar una casa, un operador y el administrador en un entorno de prueba antes de usar datos reales. Verificar acceso a avisos, registro y aprobación de pagos, conciliación y publicación de dos versiones de un mes. El historial empieza con la actualización y cubre operaciones realizadas desde la app. No registra cambios directos de consola.
 
+## Finalizar las pruebas una sola vez
+
+En **Más → Configuración → Finalizar pruebas e iniciar administración real**, el administrador puede consultar los recuentos sin modificar la base. Descargá el respaldo y guardalo en privado. Usá esta función únicamente si todos los movimientos son ficticios. Evitá las cargas simultáneas y cerrá las demás pestañas antes de confirmar.
+
+Ingresá el primer mes real, el saldo bancario anterior al inicio de ese mes y la expensa por casa. La app solicita una frase, la contraseña de administrador y una confirmación final. La contraseña se verifica con Firebase Authentication. La función de Netlify vuelve a comprobar el rol, la sesión reciente, las 19 casas y la revisión de los datos.
+
+El inicio reemplaza la configuración financiera de prueba y elimina en una sola transacción los movimientos, comprobantes, imágenes, extractos, asociaciones bancarias, avisos, informes, cierres e historial ficticios. Se conservan las casas, los titulares registrados, las cuentas y sus accesos, el nombre del condominio y las categorías guardadas. El historial nuevo comienza con la constancia del inicio. Si la operación supera los límites de Firestore, no se aplica parcialmente.
+
+Después del inicio, revisá las deudas iniciales en **Más → Casas**. Quedan en cero por defecto. Usá importes negativos para saldos a favor. Verificá el saldo general y reactivá los recordatorios cuando corresponda. Las opciones de limpieza dejan de aparecer.
+
+La prueba de integración requiere un emulador de Firestore vacío en 127.0.0.1:18675 para el proyecto demo-inicio-19 y el SDK de administración instalado. Con `FIRESTORE_EMULATOR_HOST=127.0.0.1:18675`, ejecutá `node --test tests/inicio-real.test.cjs`. Sin ese valor se omite la prueba de integración.
+
 ## Cierres y comprobaciones
 
 - En **Reportes → Informes mensuales**, revisar la vista previa, las diferencias bancarias, las operaciones sin verificar, las deudas y los gastos sin respaldo. El mes en curso produce un avance. El cierre conserva una foto del informe, permite cargar ajustes posteriores y exige motivo para publicar una corrección. Las versiones anteriores quedan disponibles. Los pendientes se muestran como advertencias y no impiden publicar.

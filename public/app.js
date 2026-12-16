@@ -1,5 +1,5 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, EmailAuthProvider, reauthenticateWithCredential } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
   getFirestore, collection, doc, getDoc, getDocs, writeBatch as loteFirestore,
   onSnapshot, query, where, or, orderBy, documentId, startAfter, limit, getDocsFromServer, runTransaction, serverTimestamp, arrayUnion, arrayRemove, deleteField
@@ -99,6 +99,7 @@ function normCfg(d) {
   d = d || {};
   return {
     nombre: d.nombre || NOMBRE,
+    inicioReal: d.inicioReal === true,
     inicioMes: d.inicioMes || mesActual(),
     saldoInicial: +d.saldoInicial || 0,
     expensas: d.expensas?.length ? d.expensas : [{ desde: d.inicioMes || mesActual(), monto: 550 }],
@@ -1220,6 +1221,69 @@ function vOperadores() {
   cargar();
 }
 
+function prepararInicioReal() {
+  const boton = $('#revisarInicio'), panel = $('#inicioPanel');
+  boton.onclick = async () => {
+    boton.disabled = true;
+    panel.textContent = 'Contando los registros de prueba…';
+    try {
+      const previa = await api('previsualizarInicio');
+      if (!panel.isConnected) return;
+      const nombres = { comprobantes: 'Pagos y comprobantes', egresos: 'Gastos', imagenes: 'Imágenes',
+        banco: 'Movimientos bancarios', avisos: 'Avisos e informes', cierres: 'Cierres', historial: 'Historial' };
+      panel.innerHTML = `<h3>Revisá antes de continuar</h3>
+        <p>Se conservan las <b>${previa.casas} casas y los ${previa.accesos} accesos</b>, titulares, PINs, contraseñas, nombre del condominio y categorías guardadas.</p>
+        <p>Se eliminarán estos registros de prueba</p>
+        <table>${Object.entries(nombres).map(([k, nombre]) => `<tr><td>${nombre}</td><td class="n">${previa.cantidades[k]}</td></tr>`).join('')}</table>
+        <p>Se borrarán las asociaciones aprendidas del banco, las cuotas extraordinarias y el historial de expensas. Las deudas y los saldos a favor iniciales de cada casa volverán a cero.</p>
+        <p>Los recordatorios quedarán apagados. Cargá las deudas reales en Casas antes de reactivarlos. El historial nuevo comenzará con este inicio.</p>
+        <button type="button" class="btn block" id="inicioBackup">Descargar respaldo de pruebas</button>
+        <form id="inicioForm" autocomplete="off">
+          <label>Primer mes de administración<input required type="month" name="mes" min="2000-01" max="2099-12"></label>
+          <label>Saldo bancario antes de comenzar ese mes (Bs)<input required name="saldo" type="number" step="0.01" inputmode="decimal"></label>
+          <label>Expensa mensual por casa (Bs)<input required name="expensa" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+          <div class="aviso bad">Esta acción es irreversible y solo se puede realizar una vez. Hacela cuando nadie esté registrando movimientos.</div>
+          <label>Escribí <b>INICIAR 19 CASAS</b><input required name="confirmacion" pattern="INICIAR 19 CASAS" autocomplete="off"></label>
+          <label>Contraseña del administrador<input required name="clave" type="password" autocomplete="current-password"></label>
+          <button class="btn danger block" type="submit">Eliminar pruebas e iniciar administración real</button>
+          <button type="button" id="inicioCancelar" class="btn block">Cancelar sin cambios</button>
+        </form>`;
+      $('#inicioBackup').onclick = e => descargarRespaldo(e.currentTarget);
+      $('#inicioCancelar').onclick = () => { panel.replaceChildren(); boton.disabled = false; };
+      const form = $('#inicioForm'), campos = form.elements;
+      form.onsubmit = async e => {
+        e.preventDefault();
+        const datos = { revision: previa.revision, mes: campos.mes.value, saldo: campos.saldo.valueAsNumber,
+          expensa: campos.expensa.valueAsNumber, confirmacion: campos.confirmacion.value };
+        if (!confirm(`¿Eliminar definitivamente los datos de prueba e iniciar en ${mesNom(datos.mes)} con ${fmt(datos.saldo)} Bs de saldo y ${fmt(datos.expensa)} Bs de expensa por casa? Se conservan las 19 casas y los accesos.`)) {
+          campos.clave.value = ''; return;
+        }
+        const usuario = S.user;
+        const credencial = EmailAuthProvider.credential(usuario.email, campos.clave.value);
+        campos.clave.value = '';
+        for (const campo of campos) campo.disabled = true;
+        try {
+          await reauthenticateWithCredential(usuario, credencial);
+          await usuario.getIdToken(true);
+          if (!form.isConnected || S.user !== usuario) return;
+          const resultado = await api('iniciarAdministracion', datos);
+          if (!resultado.iniciado) throw new Error('Revisá el historial para confirmar el resultado.');
+          S.imgs = {}; S.banco = []; S.titulares = {};
+          alert('Administración real iniciada. Ya podés cargar las deudas iniciales por casa.');
+          location.reload();
+        } catch (err) {
+          panel.textContent = err.code?.startsWith('auth/') ? 'No se pudo confirmar la contraseña.' :
+            'No se pudo confirmar el inicio. Revisá el historial antes de reintentar. ' + err.message;
+          boton.disabled = false;
+        }
+      };
+    } catch (err) {
+      panel.textContent = err.message;
+      boton.disabled = false;
+    }
+  };
+}
+
 function vConfig() {
   const c = cfg();
   const filaExp = (e = {}) => `<tr><td><input type="month" class="xd" value="${esc(e.desde || '')}"></td><td><input type="number" step="0.01" class="xm" value="${e.monto ?? ''}" style="width:100px"></td><td><button class="btn xq">✕</button></td></tr>`;
@@ -1255,9 +1319,16 @@ function vConfig() {
       <div class="mut">Una por línea.</div>
     </div>
     <button id="gg" class="btn primary block lg sticky-save">${I('guardar')} Guardar configuración</button>
-    <div class="card" style="margin-top:24px;border-color:var(--bad)"><h3 style="color:var(--bad)">Zona peligrosa</h3>
+    ${c.inicioReal ? '<div class="aviso ok">Administración real iniciada. La limpieza de pruebas quedó desactivada.</div>' : `
+    <div class="card" style="margin-top:24px">
+      <h3>Pasar de pruebas a datos reales</h3>
+      <p class="mut">Primero vas a ver qué se conserva y qué se elimina. Abrir la revisión no cambia los datos.</p>
+      <button type="button" class="btn block" id="revisarInicio">Finalizar pruebas e iniciar administración real</button>
+      <div id="inicioPanel" aria-live="polite"></div>
+    </div>
+    <details class="card"><summary>Solo borrar movimientos de prueba</summary>
       <p class="mut">Borra <b>todos</b> los pagos, gastos, comprobantes y lo importado del banco. Quedan las casas, los PINs, los operadores y esta configuración. No se puede deshacer.</p>
-      <button id="greset" class="btn danger block">Borrar todos los movimientos</button></div>`;
+      <button id="greset" class="btn danger block">Borrar todos los movimientos</button></details>`}`;
   // lee las cuotas de pantalla; el id se conserva para que los pagos dirigidos sigan apuntando a su cuota
   const leerExtras = () => $$('#gext .xt').map(el => {
     if (!el.dataset.xid) el.dataset.xid = 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -1304,6 +1375,10 @@ function vConfig() {
       $$('#gext .xest').forEach(e => { e.textContent = '✓ Guardada'; e.style.color = ''; });
     } catch (e) { toast('Error: ' + e.message, 5000); }
   };
+  if (c.inicioReal) return;
+  // Si otra pestaña completó el inicio, retirar ambos controles de limpieza.
+  S.onData = () => { if (cfg().inicioReal) route(false); };
+  prepararInicioReal();
   $('#greset').onclick = async () => {
     const ok = prompt('Esto borra TODOS los pagos, gastos y comprobantes.\nPara confirmar escribí BORRAR');
     if (ok !== 'BORRAR') { if (ok !== null) toast('No se borró nada'); return; }

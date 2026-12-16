@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "PWA de administración de expensas del condominio (Netlify + Firebase)",
-  "scripts": { "test": "node --test tests/calc.test.mjs tests/recordatorio.test.cjs" },
+  "scripts": { "test": "node --test tests/calc.test.mjs tests/recordatorio.test.cjs tests/inicio-real.test.cjs" },
   "dependencies": {
     "firebase-admin": "^12.7.0"
   }

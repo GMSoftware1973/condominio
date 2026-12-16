@@ -2,6 +2,7 @@ const {chromium}=require('playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const mock=`
 export const initializeApp=()=>{},getAuth=initializeApp,getFirestore=initializeApp,isSupported=()=>false,
+  EmailAuthProvider={credential:initializeApp},reauthenticateWithCredential=initializeApp,
   getMessaging=initializeApp,getToken=initializeApp,signOut=initializeApp,signInWithEmailAndPassword=initializeApp,
   serverTimestamp=()=>123,arrayUnion=initializeApp,arrayRemove=initializeApp,deleteField=initializeApp,
   query=x=>x,where=initializeApp,or=initializeApp,orderBy=initializeApp,documentId=initializeApp,startAfter=initializeApp,limit=initializeApp;
@@ -24,13 +25,20 @@ for(const rol of ['admin','casa','operador']){
  await page.clock.setFixedTime(new Date('2026-12-16T15:00:00Z'));
  page.setDefaultTimeout(3500);
  const errors=[];
+ const solicitudes=[];
  page.on('pageerror',e=>{errors.push(e); console.error(e)});
  page.on('dialog',d=>d.accept());
  await page.route('**/*',r=>{
  const u=new URL(r.request().url());
  if(u.hostname==='www.gstatic.com')return r.fulfill({contentType:'application/javascript',body:mock,headers:{'access-control-allow-origin':'*'}});
  if(u.hostname!=='local.test')return r.abort();
- if(u.pathname.includes('netlify'))return r.fulfill({json:{pagos:[]}});
+ if(u.pathname.includes('netlify')){
+  const cuerpo=r.request().postDataJSON();
+  solicitudes.push(cuerpo);
+  if(cuerpo.action==='previsualizarInicio')return r.fulfill({json:{revision:'local',casas:19,accesos:20,cantidades:{comprobantes:1,egresos:1,imagenes:0,banco:0,avisos:1,cierres:1,historial:1}}});
+  if(cuerpo.action==='iniciarAdministracion')return r.fulfill({status:409,json:{error:'Cambio simulado'}});
+  return r.fulfill({json:{pagos:[]}});
+ }
  const file=path.join('public',u.pathname==='/'?'index.html':u.pathname);
  return fs.existsSync(file)?r.fulfill({path:file}):r.abort();
  });
@@ -56,6 +64,31 @@ for(const rol of ['admin','casa','operador']){
   const data=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));
   assert.equal(data.colecciones.casas.length,19);
   await go('/admin/banco','#bzona');
+  await go('/admin/config','#revisarInicio');
+  const revisar=()=>page.click('#revisarInicio');
+  await revisar();
+  await page.waitForSelector('#inicioForm');
+  assert.match(await page.innerText('#inicioPanel'),/19 casas y los 20 accesos/);
+  await page.click('#inicioCancelar');
+  assert.equal(await page.locator('#inicioForm').count(),0);
+  await revisar();
+  const campo=k=>page.locator('#inicioForm [name='+k+']');
+  await campo('mes').fill('2027-01');
+  await campo('saldo').fill('1250.50');
+  await campo('expensa').fill('550');
+  await campo('clave').fill('solo-simulacion');
+  await campo('confirmacion').fill('BORRAR');
+  await page.click('#inicioForm [type=submit]');
+  assert.equal(solicitudes.filter(x=>x.action==='iniciarAdministracion').length,0);
+  await campo('confirmacion').fill('INICIAR 19 CASAS');
+  await page.click('#inicioForm [type=submit]');
+  await page.getByText(/Cambio simulado/).waitFor();
+  assert.deepEqual(solicitudes.filter(x=>x.action==='iniciarAdministracion'),[
+    {action:'iniciarAdministracion',revision:'local',mes:'2027-01',saldo:1250.5,expensa:550,confirmacion:'INICIAR 19 CASAS'}
+  ]);
+ }else{
+  await go('/admin/config',rol==='casa'?'a[href="#/subir"]':'#eprov');
+  assert.equal(await page.locator('#revisarInicio').count(),0);
  }
  if(rol!=='casa'){
   await go('/admin/egresos','#eprov');await page.fill('#em','200');await page.fill('#eprov','Empresa');
