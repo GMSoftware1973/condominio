@@ -13,7 +13,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 
 const CATS = ['Seguridad', 'Jardinero', 'Piscinero', 'Luz', 'Agua', 'Mantenimiento', 'Otros'];
-const S = { unsubVista: [], user: null, perfil: null, cfg: null, cfgExiste: false, casas: {}, comps: [], egresos: [], unsub: [], ready: false, live: false, onData: null, shared: null, imgs: {} };
+const S = { avisos: [], unsubVista: [], user: null, perfil: null, cfg: null, cfgExiste: false, casas: {}, comps: [], egresos: [], unsub: [], ready: false, live: false, onData: null, shared: null, imgs: {} };
 
 // ---------- utilidades ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -239,7 +239,7 @@ onAuthStateChanged(auth, async u => {
 function suscribir() {
   const llegados = new Set();
   const llego = k => {
-    if (!llegados.has(k)) { llegados.add(k); if (llegados.size === 4) arranque(); }
+    if (!llegados.has(k)) { llegados.add(k); if (llegados.size === 5) arranque(); }
     else datosCambiaron();
   };
   const err = e => { console.error(e); toast('Error de datos: ' + (e.code || e.message), 5000); };
@@ -247,6 +247,7 @@ function suscribir() {
   S.unsub.push(onSnapshot(collection(db, 'casas'), s => { const m = {}; s.forEach(d => m[d.id] = { id: d.id, ...d.data() }); S.casas = m; llego('casas'); }, err));
   S.unsub.push(onSnapshot(collection(db, 'comprobantes'), s => { S.comps = s.docs.map(d => ({ id: d.id, ...d.data() })); llego('comps'); }, err));
   S.unsub.push(onSnapshot(collection(db, 'egresos'), s => { S.egresos = s.docs.map(d => ({ id: d.id, ...d.data() })); llego('egr'); }, err));
+  S.unsub.push(onSnapshot(collection(db, 'avisos'), s => { S.avisos = s.docs.map(d => ({ id: d.id, ...d.data() })); llego('av'); }, err));
 }
 
 async function arranque() {
@@ -309,15 +310,16 @@ function pintarHeader() {
   if ($('#hav')) $('#hav').onclick = () => registrarToken(true);
   $('#hsal').onclick = () => { if (confirm('¿Cerrar sesión?')) signOut(auth); };
 }
-const NAV_CASA = [['#/mi-casa', '🏠', 'Mi casa'], ['#/subir', '📤', 'Subir'], ['#/estado', '📊', 'Estado'], ['#/reportes', '📄', 'Reportes']];
+const NAV_CASA = [['#/mi-casa', '🏠', 'Mi casa'], ['#/subir', '📤', 'Subir'], ['#/avisos', '📣', 'Avisos'], ['#/estado', '📊', 'Estado'], ['#/reportes', '📄', 'Reportes']];
 const NAV_ADMIN = [['#/admin/pendientes', '📥', 'Pendientes'], ['#/admin/egresos', '💸', 'Gastos'], ['#/estado', '📊', 'Estado'], ['#/reportes', '📄', 'Reportes'], ['#/admin/mas', '⚙️', 'Más']];
 function pintarNav() {
   const n = $('#nav'); if (!n) return;
   const pend = S.comps.filter(c => c.estado === 'pendiente').length;
   const h = location.hash;
   n.innerHTML = (isAdmin() ? NAV_ADMIN : NAV_CASA).map(([href, ic, t]) => {
-    const on = h.startsWith(href) || (href === '#/admin/pendientes' && h.startsWith('#/admin/pendiente/')) || (href === '#/admin/mas' && /#\/admin\/(casas|pago|pagos|banco|config)/.test(h));
-    const badge = href === '#/admin/pendientes' && pend ? `<i>${pend}</i>` : '';
+    const on = h.startsWith(href) || (href === '#/admin/pendientes' && h.startsWith('#/admin/pendiente/')) || (href === '#/admin/mas' && /#\/admin\/(casas|pago|pagos|banco|config|avisos)/.test(h));
+    const nAv = href === '#/avisos' ? avisosNoLeidos() : 0;
+    const badge = href === '#/admin/pendientes' && pend ? `<i>${pend}</i>` : nAv ? `<i>${nAv}</i>` : '';
     return `<a href="${href}" class="${on ? 'on' : ''}"><span>${ic}</span>${t}${badge}</a>`;
   }).join('');
 }
@@ -337,6 +339,8 @@ const RUTAS = [
   [/^#\/admin\/pago$/, vPagoManual, false, 'admin'],
   [/^#\/admin\/pagos$/, vPagos, true, 'admin'],
   [/^#\/admin\/banco$/, vBanco, false, 'admin'],
+  [/^#\/admin\/avisos$/, vAvisosAdmin, false, 'admin'],
+  [/^#\/avisos$/, vAvisos, true, 'casa'],
   [/^#\/admin\/config$/, vConfig, false, 'admin'],
 ];
 const inicio = () => isAdmin() ? '#/admin/pendientes' : '#/mi-casa';
@@ -485,13 +489,21 @@ function vPendientes() {
     </div></div>`;
 }
 
+// Cuotas extraordinarias ya cobradas (mes entre inicio y hoy) que la casa no pagó con un pago dirigido a ellas
+function cuotasPendientes(casaId) {
+  const c = cfg(), hoyM = mesActual();
+  return (c.extras || []).filter(x => x.mes && x.mes >= c.inicioMes && x.mes <= hoyM && +x.monto > 0).filter(x => {
+    const k = claveExtra(x);
+    const pagado = suma(aprobados(S.comps).filter(p => p.casaId === casaId && p.aplicaA === k));
+    return pagado < +x.monto - 0.004;
+  });
+}
+
 // Botones ×1…×6 (expensas) + cuotas extraordinarias. Devuelve () => ({ meses, aplicaA })
 function selectorPago(cont, inputMonto, getCasa) {
   let sel = { meses: 1, aplicaA: '' };
   const pintar = () => {
-    const casa = S.casas[getCasa()];
-    const cu = casa ? cuenta(cfg(), casa, S.comps) : null;
-    const extras = (cfg().extras || []).filter(x => !cu || cu.cargos.some(c => c.key === claveExtra(x) && c.pagado < c.monto - 0.004));
+    const extras = cuotasPendientes(getCasa());
     cont.innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<button type="button" data-n="${i}" class="${!sel.aplicaA && sel.meses === i ? 'on' : ''}">×${i}</button>`).join('')
       + extras.map(x => `<button type="button" data-x="${esc(claveExtra(x))}" class="${sel.aplicaA === claveExtra(x) ? 'on' : ''}" style="flex-basis:100%">${esc(x.detalle || 'Cuota extraordinaria')} · ${fmt(x.monto)}</button>`).join('');
     $$('[data-n]', cont).forEach(b => b.onclick = () => { sel = { meses: +b.dataset.n, aplicaA: '' }; inputMonto.value = r2(expensaHoy() * sel.meses); pintar(); });
@@ -624,6 +636,7 @@ function vMas() {
       <a class="it" href="#/admin/pagos"><span>📚 Historial de pagos</span><span>›</span></a>
       <a class="it" href="#/admin/banco"><span>🏦 Conciliar con el banco</span><span>›</span></a>
       <a class="it" href="#/admin/pago"><span>🧾 Registrar pago manual</span><span>›</span></a>
+      <a class="it" href="#/admin/avisos"><span>📣 Enviar aviso a los copropietarios</span><span>›</span></a>
       <a class="it" href="#/admin/config"><span>⚙️ Configuración</span><span>›</span></a>
     </div>
     <button class="btn block" id="mav">🔔 Activar avisos en este dispositivo</button>`;
@@ -759,7 +772,8 @@ function vConfig() {
       <label>Detalle<input class="yt" value="${esc(e.detalle || '')}" placeholder="Ej.: Abogado"></label>
       <div class="grid2"><label>Se cobra en<input type="month" class="yd" value="${esc(e.mes || '')}"></label>
       <label>Bs por casa<input type="number" inputmode="decimal" step="0.01" class="ym" value="${e.monto ?? ''}"></label></div>
-      <div class="grid2"><button class="btn primary yok">✓ Guardar</button><button class="btn yq">Eliminar</button></div></div>`;
+      <div class="grid2"><button class="btn primary yok">✓ Guardar</button><button class="btn yq">Eliminar</button></div>
+      <div class="xest mut" style="margin-top:6px">${existe ? '✓ Guardada' : '⚠ Sin guardar'}</div></div>`;
   view().innerHTML = `
     <h2>Configuración</h2>
     <div class="card">
@@ -788,16 +802,17 @@ function vConfig() {
   // lee las cuotas de pantalla; el id se conserva para que los pagos dirigidos sigan apuntando a su cuota
   const leerExtras = () => $$('#gext .xt').map(el => {
     if (!el.dataset.xid) el.dataset.xid = 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    return { id: el.dataset.xid, mes: el.querySelector('.yd').value, monto: r2(el.querySelector('.ym').value), detalle: el.querySelector('.yt').value.trim() };
+    return { id: el.dataset.xid, mes: el.querySelector('.yd').value, monto: r2(el.querySelector('.ym').value), detalle: el.querySelector('.yt').value.trim() || 'Cuota extraordinaria' };
   });
   const guardarExtras = async () => {
     const ex = leerExtras();
-    const mal = ex.find(e => !e.mes || !(e.monto > 0) || !e.detalle);
-    if (mal) { toast('Completá detalle, mes y monto de cada cuota'); return false; }
+    const mal = ex.find(e => !e.mes || !(e.monto > 0));
+    if (mal) { toast('Completá el mes y el monto de cada cuota'); return false; }
     try {
       await setDoc(doc(db, 'config', 'general'), { extras: ex }, { merge: true });
       const fut = ex.find(e => e.mes > mesActual());
       toast(fut ? `Guardado. "${fut.detalle}" se empieza a cobrar en ${mesNom(fut.mes)}` : 'Cuotas guardadas ✓', 4000);
+      $$('#gext .xt').forEach(el => { const d = el.querySelector('.yt'); if (!d.value.trim()) d.value = 'Cuota extraordinaria'; el.querySelector('.xest').textContent = '✓ Guardada'; el.querySelector('.xest').style.color = ''; });
       return true;
     } catch (e) { toast('Error: ' + e.message, 5000); return false; }
   };
@@ -805,6 +820,7 @@ function vConfig() {
     $$('.xq').forEach(b => b.onclick = () => b.closest('tr').remove());
     $$('#gext .xt').forEach(el => {
       el.querySelector('.yok').onclick = () => guardarExtras();
+      el.querySelectorAll('input').forEach(i => i.oninput = () => { const e = el.querySelector('.xest'); e.textContent = '⚠ Sin guardar'; e.style.color = 'var(--warn)'; });
       el.querySelector('.yq').onclick = async () => {
         const guardada = S.cfg.extras.some(x => claveExtra(x) === el.dataset.xid);
         if (guardada && !confirm(`¿Eliminar la cuota "${el.querySelector('.yt').value}"? Se quita el cargo de todas las casas y lo que ya pagaron pasa a cubrir expensas.`)) return;
@@ -826,6 +842,7 @@ function vConfig() {
     try {
       await setDoc(doc(db, 'config', 'general'), { nombre: $('#gn').value.trim() || NOMBRE, inicioMes, saldoInicial: r2($('#gs').value), expensas, extras, categorias: categorias.length ? categorias : CATS }, { merge: true });
       toast('Configuración guardada');
+      $$('#gext .xest').forEach(e => { e.textContent = '✓ Guardada'; e.style.color = ''; });
     } catch (e) { toast('Error: ' + e.message, 5000); }
   };
   $('#greset').onclick = async () => {
@@ -1023,8 +1040,7 @@ function pintarBanco() {
   const hechos = movs.filter(m => m.estado !== 'pendiente').sort((a, b) => b.fecha.localeCompare(a.fecha) || b.orden - a.orden).slice(0, 60);
   const casasOpts = sel => `<option value="">— elegir casa —</option>` + casasOrden().map(k => `<option ${k.id === sel ? 'selected' : ''}>${esc(k.id)}</option>`).join('');
   const conceptoOpts = casaId => {
-    const casa = S.casas[casaId], cu = casa ? cuenta(c, casa, S.comps) : null;
-    const debe = (c.extras || []).filter(x => cu && cu.cargos.some(k => k.key === claveExtra(x) && k.pagado < k.monto - 0.004));
+    const debe = casaId ? cuotasPendientes(casaId) : [];
     return `<option value="">Expensas</option>` + debe.map(x => `<option value="${esc(claveExtra(x))}">${esc(x.detalle || 'Cuota extraordinaria')} · ${fmt(x.monto)}</option>`).join('');
   };
   cont.innerHTML = `<h3 style="margin:4px 2px 10px">Por resolver (${pend.length})</h3>`
@@ -1126,6 +1142,111 @@ function pintarBanco() {
     if (m.tipoVinc === 'egreso' && S.egresos.some(x => x.id === m.vincId)) b.update(doc(db, 'egresos', m.vincId), { estado: 'registrado', bancoId: '' });
     await b.commit();
   });
+}
+
+// ---------- avisos (mensajes de difusión) ----------
+const avisoMs = a => a.creado?.toMillis ? a.creado.toMillis() : Date.now();
+const misAvisos = () => S.avisos.filter(a => a.todas || (a.casas || []).includes(S.perfil?.casaId)).sort((a, b) => avisoMs(b) - avisoMs(a));
+const avisosNoLeidos = () => isAdmin() ? 0 : misAvisos().filter(a => avisoMs(a) > (+S.perfil.avisosVistos || 0)).length;
+const destTxt = a => a.todas ? 'Todas las casas' : (a.casas || []).join(', ');
+
+function vAvisos() {
+  const lista = misAvisos(), visto = +S.perfil.avisosVistos || 0;
+  view().innerHTML = `<h2>Avisos</h2>` + (lista.map(a => `
+    <div class="card" ${avisoMs(a) > visto ? 'style="border-color:var(--pri2);border-width:2px"' : ''}>
+      <div class="row"><h3 style="margin:0">${esc(a.titulo)}</h3>${avisoMs(a) > visto ? '<span class="chip ok">Nuevo</span>' : ''}</div>
+      <div class="mut" style="margin:2px 0 8px">${fTs(a.creado)}${a.editado ? ' · editado' : ''}</div>
+      <div style="white-space:pre-wrap">${esc(a.texto)}</div>
+    </div>`).join('') || '<div class="card mut">No hay avisos.</div>');
+  // marcar como leídos (se sincroniza entre dispositivos)
+  const ult = lista.length ? avisoMs(lista[0]) : 0;
+  if (ult > visto) {
+    S.perfil.avisosVistos = ult;
+    updateDoc(doc(db, 'usuarios', S.user.uid), { avisosVistos: ult }).catch(() => {});
+    setTimeout(pintarNav, 50);
+  }
+}
+
+function vAvisosAdmin() {
+  let editando = null;
+  view().innerHTML = `
+    <h2>Avisos a los copropietarios</h2>
+    <div class="card" id="afrm">
+      <h3 id="atit">Nuevo aviso</h3>
+      <label>Título<input id="at" maxlength="80" placeholder="Ej.: Corte de agua el sábado"></label>
+      <label>Mensaje<textarea id="ax" rows="5" style="width:100%" placeholder="Escribí el aviso…"></textarea></label>
+      <div id="adestbox"><label>Para</label>
+        <div class="mult" id="adest">
+          <button type="button" data-d="todas" class="on">Todas</button><button type="button" data-d="deuda">Con deuda</button><button type="button" data-d="elegir">Elegir</button>
+        </div>
+        <div id="acasas" class="mult" hidden></div>
+      </div>
+      <button id="aenv" class="btn primary block lg" style="margin-top:8px">📣 Enviar aviso</button>
+      <button id="acanc" class="btn block" style="margin-top:8px" hidden>Cancelar edición</button>
+    </div>
+    <h3 style="margin:14px 2px 8px">Enviados</h3><div id="alista"></div>`;
+  let modo = 'todas', elegidas = new Set();
+  const conDeuda = () => casasOrden().filter(k => cuenta(cfg(), k, S.comps).deuda > 0.004).map(k => k.id);
+  const pintarCasas = () => {
+    const box = $('#acasas'), lista = modo === 'deuda' ? conDeuda() : casasOrden().map(k => k.id);
+    box.hidden = modo === 'todas';
+    if (modo === 'deuda') elegidas = new Set(lista);
+    box.innerHTML = modo === 'todas' ? '' : casasOrden().map(k => `<button type="button" data-c="${esc(k.id)}" class="${elegidas.has(k.id) ? 'on' : ''}" style="flex:0 0 auto;padding:8px 10px">${esc(k.id.replace('CASA', 'C'))}</button>`).join('')
+      + `<div class="mut" style="flex-basis:100%">${elegidas.size} casa(s) seleccionada(s) — tocá para agregar o quitar</div>`;
+    $$('[data-c]', box).forEach(b => b.onclick = () => { elegidas.has(b.dataset.c) ? elegidas.delete(b.dataset.c) : elegidas.add(b.dataset.c); pintarCasas(); });
+  };
+  $$('#adest button').forEach(b => b.onclick = () => {
+    modo = b.dataset.d; $$('#adest button').forEach(x => x.classList.toggle('on', x === b));
+    if (modo === 'elegir') elegidas = new Set();
+    pintarCasas();
+  });
+  const limpiar = () => {
+    editando = null; $('#at').value = ''; $('#ax').value = ''; $('#atit').textContent = 'Nuevo aviso';
+    $('#aenv').textContent = '📣 Enviar aviso'; $('#acanc').hidden = true; $('#adestbox').hidden = false;
+  };
+  $('#acanc').onclick = limpiar;
+  $('#aenv').onclick = async () => {
+    const titulo = $('#at').value.trim(), texto = $('#ax').value.trim();
+    if (!titulo || !texto) return toast('Completá título y mensaje');
+    const b = $('#aenv'); b.disabled = true;
+    try {
+      if (editando) {
+        await updateDoc(doc(db, 'avisos', editando), { titulo, texto, editado: serverTimestamp() });
+        toast('Aviso editado (no se vuelve a notificar)'); limpiar();
+      } else {
+        const todas = modo === 'todas', casas = todas ? [] : [...elegidas];
+        if (!todas && !casas.length) { b.disabled = false; return toast('Elegí al menos una casa'); }
+        if (!confirm(`¿Enviar "${titulo}" a ${todas ? 'todas las casas' : casas.length + ' casa(s)'}?`)) { b.disabled = false; return; }
+        const ref = await addDoc(collection(db, 'avisos'), { titulo, texto, todas, casas, creado: serverTimestamp() });
+        notificar('aviso', ref.id);
+        toast('Aviso enviado'); limpiar();
+      }
+    } catch (e) { toast('Error: ' + e.message, 5000); }
+    b.disabled = false;
+  };
+  const lista = () => {
+    const el = $('#alista'); if (!el) return;
+    const items = [...S.avisos].sort((a, b) => avisoMs(b) - avisoMs(a));
+    el.innerHTML = items.map(a => `<div class="card" data-a="${a.id}">
+        <div class="row"><b>${esc(a.titulo)}</b><span class="mut">${fTs(a.creado)}</span></div>
+        <div class="mut" style="margin:2px 0 6px">Para: ${esc(destTxt(a))}${a.editado ? ' · editado' : ''}</div>
+        <div style="white-space:pre-wrap">${esc(a.texto)}</div>
+        <div class="grid2" style="margin-top:10px"><button class="btn aed">Editar</button><button class="btn abo" style="color:var(--bad)">Borrar</button></div>
+      </div>`).join('') || '<div class="card mut">Todavía no enviaste avisos.</div>';
+    $$('[data-a]', el).forEach(card => {
+      const a = S.avisos.find(x => x.id === card.dataset.a); if (!a) return;
+      card.querySelector('.aed').onclick = () => {
+        editando = a.id; $('#at').value = a.titulo; $('#ax').value = a.texto;
+        $('#atit').textContent = 'Editar aviso'; $('#aenv').textContent = 'Guardar cambios'; $('#acanc').hidden = false; $('#adestbox').hidden = true;
+        window.scrollTo(0, 0);
+      };
+      card.querySelector('.abo').onclick = async () => {
+        if (!confirm(`¿Borrar el aviso "${a.titulo}"? Desaparece de la app (la notificación ya enviada no se puede retirar).`)) return;
+        await deleteDoc(doc(db, 'avisos', a.id)); toast('Aviso borrado');
+      };
+    });
+  };
+  S.onData = lista; lista(); pintarCasas();
 }
 
 // ---------- reportes ----------

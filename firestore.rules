@@ -11,9 +11,9 @@ service cloud.firestore {
 
     match /usuarios/{uid} {
       allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
-      // cada usuario solo puede agregar sus tokens de notificación
+      // cada usuario solo puede actualizar sus tokens de notificación y la marca de avisos leídos
       allow update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tokens']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tokens', 'avisosVistos']);
     }
 
     match /config/{docId} {
@@ -42,6 +42,12 @@ service cloud.firestore {
         && request.resource.data.monto == 0
       );
       allow update, delete: if isAdmin();
+    }
+
+    // avisos de difusión: los envía el admin, los leen todos los copropietarios
+    match /avisos/{id} {
+      allow read: if isMember();
+      allow write: if isAdmin();
     }
 
     // movimientos importados del extracto bancario: solo el administrador

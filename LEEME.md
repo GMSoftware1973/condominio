@@ -40,4 +40,5 @@ netlify.toml, package.json
 - 🔑 en Casas genera PIN nuevo, cierra la sesión anterior y corta los avisos del dispositivo anterior (útil si se vende una casa).
 - Los comprobantes se guardan comprimidos (~150 KB) dentro de Firestore: no hace falta Firebase Storage ni plan Blaze.
 - Conciliación: Más → Conciliar con el banco → subir el .xls del Banco Mercantil tal cual. Cada movimiento se guarda una vez (Cod. Bca.), se empareja solo lo seguro (misma casa + mismo monto + fecha cercana) y el resto se resuelve a mano. El sistema aprende el CI/nombre de quien deposita (→ casa) y el beneficiario de cada débito (→ categoría).
-- Al actualizar desde la versión anterior: volver a publicar `firestore.rules` (se agregó la colección `banco`).
+- Al actualizar desde una versión anterior: volver a publicar `firestore.rules` (colecciones `banco` y `avisos`).
+- Avisos: Más → Enviar aviso (todas / con deuda / elegir casas). Los copropietarios los ven en la pestaña Avisos y reciben push.

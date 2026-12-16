@@ -129,6 +129,17 @@ async function notificar(db, yo, esAdmin, b) {
     });
   }
 
+  if (b.tipo === 'aviso') {
+    const a = (await db.doc('avisos/' + id).get()).data();
+    if (!a) throw new ErrorUsuario('No existe');
+    const msg = { title: '📣 ' + a.titulo, body: String(a.texto || '').slice(0, 180), url: '/#/avisos', tag: 'aviso-' + id };
+    if (a.todas) return enviar(db, q => q.where('rol', '==', 'casa'), msg);
+    let total = 0;
+    const casas = (a.casas || []).slice();
+    for (let i = 0; i < casas.length; i += 30) total += (await enviar(db, q => q.where('casaId', 'in', casas.slice(i, i + 30)), msg)).enviados;
+    return { enviados: total };
+  }
+
   if (b.tipo === 'gastoAnulado') {
     const e = (await db.doc('egresos/' + id).get()).data();
     if (!e) throw new ErrorUsuario('No existe');
