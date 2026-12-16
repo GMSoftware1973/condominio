@@ -12,3 +12,10 @@
   for = "/*.js"
   [headers.values]
     Cache-Control = "no-cache"
+
+# Recordatorio automático de pago (día 1 y 15). Se empaqueta con esbuild porque usa public/calc.js
+# (el mismo cálculo de deuda que la app); firebase-admin queda como dependencia normal.
+[functions."recordatorio"]
+  schedule = "0 13 1,15 * *"
+  node_bundler = "esbuild"
+  external_node_modules = ["firebase-admin"]

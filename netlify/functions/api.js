@@ -1,30 +1,13 @@
 // Función de Netlify: alta de casas, PINs, usuarios operadores y notificaciones push (usa Firebase Admin).
-// Variables de entorno: FB_PROJECT_ID, FB_CLIENT_EMAIL, FB_PRIVATE_KEY
+// Variables de entorno: FB_SERVICE_ACCOUNT (o FB_PROJECT_ID, FB_CLIENT_EMAIL, FB_PRIVATE_KEY). Conexión y envío push: netlify/lib/push.js
 const admin = require('firebase-admin');
 const crypto = require('crypto');
+const { init, enviar } = require('../lib/push.js');
 
 // Deben coincidir con public/config.js
 const DOMINIO = 'condominio.local';
 const SUFIJO_PIN = '#cdm';
 
-function init() {
-  if (!admin.apps.length) {
-    // Opción simple: FB_SERVICE_ACCOUNT = contenido completo del JSON de la cuenta de servicio.
-    // Alternativa: FB_PROJECT_ID + FB_CLIENT_EMAIL + FB_PRIVATE_KEY por separado.
-    let cred;
-    if (process.env.FB_SERVICE_ACCOUNT) {
-      const sa = JSON.parse(process.env.FB_SERVICE_ACCOUNT);
-      cred = { projectId: sa.project_id, clientEmail: sa.client_email, privateKey: sa.private_key };
-    } else {
-      cred = {
-        projectId: process.env.FB_PROJECT_ID,
-        clientEmail: process.env.FB_CLIENT_EMAIL,
-        privateKey: (process.env.FB_PRIVATE_KEY || '').replace(/\\n/g, '\n')
-      };
-    }
-    admin.initializeApp({ credential: admin.credential.cert(cred) });
-  }
-}
 const json = (code, obj) => ({ statusCode: code, headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj) });
 const pinAleatorio = () => String(crypto.randomInt(0, 10000)).padStart(4, '0');
 const fmt = n => Number(n || 0).toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -218,29 +201,4 @@ async function notificar(db, yo, esAdmin, esStaff, b) {
   }
 
   throw new ErrorUsuario('Tipo desconocido');
-}
-
-async function enviar(db, filtro, data) {
-  const snap = await filtro(db.collection('usuarios')).get();
-  const pares = [];
-  snap.forEach(d => (d.data().tokens || []).forEach(t => pares.push([d.ref, t])));
-  if (!pares.length) return { enviados: 0 };
-  let ok = 0;
-  for (let i = 0; i < pares.length; i += 500) {
-    const lote = pares.slice(i, i + 500);
-    const r = await admin.messaging().sendEachForMulticast({
-      tokens: lote.map(p => p[1]),
-      data: { title: String(data.title), body: String(data.body || ''), url: String(data.url || '/'), tag: String(data.tag || '') },
-      webpush: { headers: { Urgency: 'high', TTL: '86400' } }
-    });
-    ok += r.successCount;
-    // Limpia tokens vencidos o inválidos
-    await Promise.all(r.responses.map((x, j) => {
-      const code = (x.error && x.error.code) || '';
-      if (!x.success && /registration-token-not-registered|invalid-registration-token|invalid-argument/.test(code))
-        return lote[j][0].update({ tokens: admin.firestore.FieldValue.arrayRemove(lote[j][1]) });
-      return null;
-    }));
-  }
-  return { enviados: ok };
 }

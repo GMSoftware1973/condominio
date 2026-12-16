@@ -79,6 +79,11 @@ service cloud.firestore {
       allow write: if isStaff();
     }
 
+    // CI y nombres de propietarios/inquilinos de cada casa y lo aprendido del banco: solo el administrador
+    match /titulares/{casaId} {
+      allow read, write: if isAdmin();
+    }
+
     // movimientos importados del extracto bancario: solo el administrador
     match /banco/{id} {
       allow read, write: if isAdmin();
