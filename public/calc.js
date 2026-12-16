@@ -101,22 +101,26 @@ export function cuadre(cfg, pagos, gastos, banco, mes) {
   const corte = cfg.banco;
   if (!corte || !enPeriodo(cfg, corte.fecha) || (mes && !corte.fecha.startsWith(mes))) return null;
   const dentro = x => enPeriodo(cfg, x.fecha, corte.fecha);
-  const registros = [
-    ...aprobados(pagos).filter(dentro).map(x => ({...x, tipo:'comp'})),
-    ...vigentes(gastos).filter(dentro).map(x => ({...x, tipo:'egreso'}))
-  ];
-  const movimientos = banco.filter(dentro);
-  const porId = new Map(movimientos.map(m => [m.id,m]));
+  // Resolver ambos lados antes del corte. El registro original conserva su fecha.
+  const porId = new Map(banco.map(m => [m.id, m]));
   const verificados = new Set();
-  for (const x of registros) {
-    const m = porId.get(x.bancoId);
-    if (m && m.estado === 'conciliado' && x.estado === 'conciliado' && m.vincId === x.id &&
-        m.tipoVinc === x.tipo && (x.tipo !== 'comp' || !m.casaId || x.casaId === m.casaId) &&
-        r2(x.monto) === r2(x.tipo === 'comp' ? m.credito : m.debito)) verificados.add(m.id);
+  function alCorte(xs, tipo) {
+    return xs.map(x => {
+      const m = porId.get(x.bancoId);
+      if (!m || !m.id || !x.id || m.estado !== 'conciliado' || x.estado !== 'conciliado' ||
+          m.vincId !== x.id || m.tipoVinc !== tipo ||
+          (tipo === 'comp' && m.casaId && x.casaId !== m.casaId) ||
+          r2(x.monto) !== r2(tipo === 'comp' ? m.credito : m.debito) ||
+          !enPeriodo(cfg, m.fecha)) return x;
+      if (dentro(m)) verificados.add(m.id);
+      return { ...x, fecha: m.fecha };
+    }).filter(dentro);
   }
-  const pendientes = movimientos.length - verificados.size;
-  const sinVinculo = registros.length - verificados.size;
-  const diferencia = r2(corte.saldo - saldoTeorico(cfg, pagos, gastos, corte.fecha));
+  const ingresos = alCorte(aprobados(pagos), 'comp');
+  const egresos = alCorte(vigentes(gastos), 'egreso');
+  const pendientes = banco.filter(dentro).length - verificados.size;
+  const sinVinculo = ingresos.length + egresos.length - verificados.size;
+  const diferencia = r2(corte.saldo - saldoTeorico(cfg, ingresos, egresos, corte.fecha));
   return { fecha: corte.fecha, saldo: corte.saldo, pendientes, sinVinculo, diferencia,
     conciliado: !diferencia && !pendientes && !sinVinculo };
 }

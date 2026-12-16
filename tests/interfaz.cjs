@@ -10,8 +10,8 @@ const rol=location.search.slice(1);
 export const onAuthStateChanged=(_,f)=>setTimeout(()=>f({uid:'u',getIdToken:async()=>'mock'}),5);
 export const collection=(_,id)=>({id}),doc=(db,col,id)=>({parent:col?{id:col}:db,id:id||'auto',path:(col||db.id)+'/'+(id||'auto')});
 export const getDoc=async()=>({exists:()=>true,data:()=>({rol,casaId:rol==='casa'?'CASA1':''})});
-const registros={casas:Array.from({length:19},(_,i)=>({id:'CASA'+(i+1)})),comprobantes:[{id:'p',casaId:'CASA1',estado:'aprobado',monto:550,fecha:'2026-12-01'}],egresos:[{id:'e',categoria:'Luz',monto:125,fecha:'2026-12-02',estado:'registrado'}]};
-export const getDocs=async ref=>{const docs=(registros[ref.id]||[]).map(x=>({id:x.id,data:()=>x}));return {docs,size:docs.length,forEach:f=>docs.forEach(f),exists:()=>true,data:()=>({inicioMes:'2026-11',saldoInicial:1000,expensas:[{desde:'2026-11',monto:550}]})}};
+const registros={banco:[{id:'b',fecha:'2026-12-01',credito:550,estado:'conciliado',tipoVinc:'comp',vincId:'p',casaId:'CASA1'}],casas:Array.from({length:19},(_,i)=>({id:'CASA'+(i+1)})),comprobantes:[{id:'p',casaId:'CASA1',estado:'conciliado',bancoId:'b',monto:550,fecha:'2026-12-02'}],egresos:[{id:'e',categoria:'Luz',monto:125,fecha:'2026-12-02',estado:'registrado'}]};
+export const getDocs=async ref=>{const docs=(registros[ref.id]||[]).map(x=>({id:x.id,data:()=>x}));return {docs,size:docs.length,forEach:f=>docs.forEach(f),exists:()=>true,data:()=>({inicioMes:'2026-11',saldoInicial:1000,banco:{fecha:'2026-12-01',saldo:1550},expensas:[{desde:'2026-11',monto:550}]})}};
 export const getDocsFromServer=getDocs,onSnapshot=(ref,fn)=>{getDocs(ref).then(fn);return ()=>{}};
 window.writes=[];
 export const writeBatch=()=>({set:(r,d)=>writes.push([r.path,d]),update:(r,d)=>writes.push([r.path,d]),commit:async()=>{}});
@@ -49,6 +49,7 @@ for(const rol of ['admin','casa','operador']){
  await go('/estado','.balance');
  const saldo=await page.locator('.big').first().innerText();
  assert.equal(saldo,'1.425,00 Bs');
+ if(rol==='admin')assert.equal((await page.locator('#difCorte').textContent()).trim(),'Diferencia al corte · 0,00 Bs');
  console.log(rol,saldo);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),375);
  await go('/egreso/e','.imgbox');

@@ -568,7 +568,7 @@ function vEstado() {
     <section class="card balance">
       <div class="row"><span>Saldo registrado</span><span>${mesLargo(mes)}</span></div>
       <div class="big">${fmt(saldo())} Bs</div>
-      <p>${c.banco ? `Banco al ${fFecha(c.banco.fecha)} · ${fmt(c.banco.saldo)} Bs<br>Diferencia al corte · ${fmt(r2(c.banco.saldo - saldo(c.banco.fecha)))} Bs` : 'Sin extracto bancario'}</p>
+      <p>${c.banco ? `Banco al ${fFecha(c.banco.fecha)} · ${fmt(c.banco.saldo)} Bs${isAdmin() ? '<span id="difCorte"></span>' : ""}` : 'Sin extracto bancario'}</p>
       <div class="row"><span>Saldo anterior</span><b>${fmt(r2(saldo() - ingMes + egrMes))}</b></div>
       <div class="row"><span>Ingresos</span><b>+ ${fmt(ingMes)}</b></div>
       <div class="row"><span>Gastos</span><b>− ${fmt(egrMes)}</b></div>
@@ -595,8 +595,14 @@ function vEstado() {
     </div></div>`;
   if (isAdmin()) {
     const badge = $('#porResolver');
-    S.unsubVista.push(onSnapshot(query(collection(db, 'banco'), where('estado','==','pendiente')), snap => {
-      badge.textContent = snap.size + ' pendientes';
+    const diferencia = $('#difCorte');
+    const banco = collection(db, 'banco');
+    const consulta = c.banco ? banco : query(banco, where('estado','==','pendiente'));
+    S.unsubVista.push(onSnapshot(consulta, snap => {
+      const movimientos = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+      badge.textContent = movimientos.filter(m => m.estado === 'pendiente').length + ' pendientes';
+      const resultado = cuadre(c, S.comps, S.egresos, movimientos);
+      if (diferencia && resultado) diferencia.innerHTML = '<br>Diferencia al corte · ' + fmt(resultado.diferencia) + ' Bs';
     }, () => { badge.textContent = 'Revisar'; }));
   }
 }
@@ -1670,7 +1676,8 @@ function pintarBanco() {
   // ----- cuadre -----
   if (!cb) cq.innerHTML = '<div class="aviso">Todavía no importaste ningún extracto.</div>';
   else {
-    const fx = cb.fecha, st = saldo(fx), dif = r2(cb.saldo - st);
+    const resultado = cuadre(c, S.comps, S.egresos, movs);
+    const fx = cb.fecha, dif = resultado?.diferencia ?? r2(cb.saldo - saldo(fx)), st = r2(cb.saldo - dif);
     const hasta = movs.filter(m => m.fecha <= fx);
     const pend = hasta.filter(m => m.estado === 'pendiente'), ign = hasta.filter(m => m.estado === 'ignorado');
     const pagosSin = S.comps.filter(x => x.estado === 'aprobado' && !x.bancoId && enPeriodo(c, x.fecha, fx));
@@ -1681,7 +1688,7 @@ function pintarBanco() {
       <div class="row"><span>Saldo en el banco al ${fFecha(fx)}</span><b>${fmt(cb.saldo)}</b></div>
       <div class="row"><span>Saldo teórico al ${fFecha(fx)}</span><b>${fmt(st)}</b></div>
       <div class="row" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px"><span>Diferencia</span><b style="color:${Math.abs(dif) < 0.01 ? 'var(--ok)' : 'var(--bad)'}">${fmt(dif)}</b></div>
-      ${cuadre(c, S.comps, S.egresos, movs)?.conciliado ? '<div class="aviso ok" style="margin:10px 0 0">✓ Cuadra con el banco</div>' : `<div class="mut" style="margin-top:8px">
+      ${resultado?.conciliado ? '<div class="aviso ok" style="margin:10px 0 0">✓ Cuadra con el banco</div>' : `<div class="mut" style="margin-top:8px">
         ${!dif ? 'Saldo coincidente con operaciones por revisar. ' : ''}Movimientos del banco sin resolver (${pend.length}): ${fmt(r2(suma(pend, 'credito') - suma(pend, 'debito')))} ·
         ignorados (${ign.length}): ${fmt(r2(suma(ign, 'credito') - suma(ign, 'debito')))} ·
         pagos aprobados que no están en el banco (${pagosSin.length}): −${fmt(suma(pagosSin))} ·
@@ -2045,7 +2052,8 @@ function panelInformes() {
     if (mes < cfg().inicioMes) return toast('Mes anterior al inicio de la administración');
     const pb = $('#iprevbox');
     const cargarBanco = async () => {
-      const datos = await getDocsFromServer(query(collection(db, 'banco'), where('fecha', '>=', cfg().inicioMes + '-01'), where('fecha', '<', addMes(mes, 1) + '-01')));
+      // Un registro del mes puede estar vinculado a un depósito del mes siguiente.
+      const datos = await getDocsFromServer(query(collection(db, 'banco'), where('fecha', '>=', cfg().inicioMes + '-01')));
       S.banco = datos.docs.map(d => ({ ...d.data(), id: d.id }));
     };
     try { await cargarBanco(); } catch (e) { return toast('No se pudo verificar el banco. ' + e.message); }

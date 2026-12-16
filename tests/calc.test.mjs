@@ -8,6 +8,23 @@ const cfg = { inicioMes:'2025-01', saldoInicial:1000, expensas:[{ desde:'2025-01
 const casa = { id:'CASA1' };
 const pago = { id:'p', fecha:'2025-01-10', casaId:casa.id, monto:650, estado:'aprobado' };
 const mov = { id:'m', fecha:pago.fecha, credito:650, estado:'pendiente' };
+test('dos depósitos registrados después del corte cuadran sin cambiar el historial', () => {
+  const c = {...cfg, saldoInicial:64997.47, banco:{fecha:'2025-01-14', saldo:66097.47}};
+  const pagos = [4,5].map(n => Object.freeze({...pago, id:'p'+n, casaId:'CASA'+n,
+    estado:'conciliado', bancoId:'b'+n, monto:550, fecha:'2025-01-16'}));
+  const banco = pagos.map((p,i) => ({id:p.bancoId, estado:'conciliado', credito:550,
+    fecha:i ? '2025-01-11' : '2025-01-13', tipoVinc:'comp', vincId:p.id, casaId:p.casaId}));
+  assert.equal(cuadre(c,pagos,[],banco).conciliado,true);
+  assert.equal(saldoTeorico(c,pagos,[],c.banco.fecha),64997.47);
+  banco[0].casaId = 'CASA9';
+  assert.equal(cuadre(c,pagos,[],banco).diferencia,550);
+});
+test('gasto registrado en enero y debitado en febrero se computa en febrero', () => {
+  const g = {...pago, estado:'conciliado', bancoId:'m'};
+  const b = [{id:'m', fecha:'2025-02-01', debito:650, estado:'conciliado', tipoVinc:'egreso', vincId:g.id}];
+  assert.equal(cuadre(cfg,[],[g],b,'2025-01').conciliado,true);
+  assert.equal(cuadre({...cfg,banco:{fecha:'2025-02-28',saldo:350}},[],[g],b).conciliado,true);
+});
 test('una extraordinaria cubierta sigue pagada en febrero', () => {
   const febrero = cuenta(cfg, casa, [pago], '2025-02');
   assert.deepEqual(febrero.impagos.map(x => [x.mes,x.monto]), [['2025-02',550]]);
