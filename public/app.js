@@ -2,10 +2,11 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
   getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc, writeBatch,
-  onSnapshot, query, where, limit, serverTimestamp, arrayUnion
+  onSnapshot, query, where, limit, serverTimestamp, arrayUnion, deleteField
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { getMessaging, getToken, isSupported } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js';
 import { firebaseConfig, VAPID_KEY, NOMBRE, DOMINIO, SUFIJO_PIN } from './config.js';
+import { I, T } from './iconos.js';
 import { hoy, mesActual, addMes, mesNom, fmt, fFecha, r2, expensaDe, aprobados, vigentes, suma, cuenta, saldoTeorico, claveExtra } from './calc.js';
 
 const app = initializeApp(firebaseConfig);
@@ -19,7 +20,10 @@ const S = { avisos: [], unsubVista: [], user: null, perfil: null, cfg: null, cfg
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const isAdmin = () => S.perfil?.rol === 'admin';
+const rol = () => S.perfil?.rol;
+const isAdmin = () => rol() === 'admin';            // administrador: todo
+const isOper = () => rol() === 'operador';          // operador: gastos, pagos manuales, avisos, categorías
+const isStaff = () => isAdmin() || isOper();
 const cfg = () => S.cfg;
 const view = () => $('#view');
 const tsMs = x => x?.creado?.toMillis ? x.creado.toMillis() : Date.now();
@@ -138,7 +142,7 @@ async function mostrarImagen(imgId, sel) {
 }
 function verGrande(data) {
   const ov = $('#ov');
-  ov.innerHTML = `<button class="cerrar">✕ Cerrar</button><img src="${data}">`;
+  ov.innerHTML = `<button class="cerrar">${I('cerrar')} Cerrar</button><img src="${data}">`;
   ov.hidden = false; ov.classList.remove('zoom');
   ov.querySelector('.cerrar').onclick = () => { ov.hidden = true; ov.innerHTML = ''; };
   ov.querySelector('img').onclick = () => ov.classList.toggle('zoom');
@@ -154,25 +158,25 @@ async function verImagenId(imgId) {
 function zonaArchivo(id, titulo, sub) {
   return `<label class="drop" id="${id}" data-t="${esc(titulo)}" data-s="${esc(sub)}">
     <input type="file" accept="image/*,application/pdf" hidden>
-    <div class="drop-ic">📷</div><div class="drop-t">${esc(titulo)}</div><div class="drop-s">${esc(sub)}</div><div class="drop-prev"></div></label>`;
+    <div class="drop-ic">${T('camara', 'xl')}</div><div class="drop-t">${esc(titulo)}</div><div class="drop-s">${esc(sub)}</div><div class="drop-prev"></div></label>`;
 }
 function enlazarZona(id, onCambio) {
   const z = $('#' + id), inp = z.querySelector('input');
   const t = z.querySelector('.drop-t'), s = z.querySelector('.drop-s'), pv = z.querySelector('.drop-prev'), ic = z.querySelector('.drop-ic');
   let P = null;
-  const poner = (icono, tt, ss) => { ic.textContent = icono; t.textContent = tt; s.textContent = ss; };
+  const poner = (icono, tt, ss) => { ic.innerHTML = T(icono, 'xl'); t.textContent = tt; s.textContent = ss; };
   const cargar = async f => {
-    P = null; z.classList.remove('lleno', 'error'); pv.innerHTML = ''; poner('⏳', 'Procesando…', ''); onCambio && onCambio(null);
+    P = null; z.classList.remove('lleno', 'error'); pv.innerHTML = ''; poner('cargando', 'Procesando…', ''); onCambio && onCambio(null);
     try {
       P = await procesarArchivo(f);
-      z.classList.add('lleno'); pv.innerHTML = `<img src="${P.dataUrl}">`; poner('✅', 'Comprobante listo', 'Tocá para cambiarlo');
-    } catch (e) { P = null; z.classList.add('error'); poner('⚠️', 'No se pudo leer el archivo', e.message); }
+      z.classList.add('lleno'); pv.innerHTML = `<img src="${P.dataUrl}">`; poner('ok', 'Comprobante listo', 'Tocá para cambiarlo');
+    } catch (e) { P = null; z.classList.add('error'); poner('alerta', 'No se pudo leer el archivo', e.message); }
     onCambio && onCambio(P);
   };
   inp.onchange = e => { const f = e.target.files[0]; inp.value = ''; if (f) cargar(f); };
   return {
     get: () => P, cargar,
-    reset: () => { P = null; pv.innerHTML = ''; z.classList.remove('lleno', 'error'); poner('📷', z.dataset.t, z.dataset.s); onCambio && onCambio(null); }
+    reset: () => { P = null; pv.innerHTML = ''; z.classList.remove('lleno', 'error'); poner('camara', z.dataset.t, z.dataset.s); onCambio && onCambio(null); }
   };
 }
 
@@ -256,7 +260,8 @@ async function arranque() {
   S.ready = true;
   pintarShell();
   registrarToken(false);
-  if (S.shared) { location.hash = isAdmin() ? '#/admin/pago' : '#/subir'; }
+  if (S.shared) { location.hash = isStaff() ? '#/admin/pago' : '#/subir'; }
+  pila.length = 0; pila.push(location.hash);
   route(true);
 }
 function datosCambiaron() {
@@ -270,17 +275,19 @@ function datosCambiaron() {
 function vLogin(msg = '') {
   $('#app').innerHTML = `
   <div class="login">
-    <h1>🏡 ${esc(NOMBRE)}</h1>
+    <div class="login-logo">${T('casa', 'xl')}</div>
+    <h1>${esc(NOMBRE)}</h1>
     <div class="card">
       ${msg ? `<div class="aviso bad">${esc(msg)}</div>` : ''}
       <label>Usuario<input id="lu" autocomplete="username" placeholder="CASA1" autocapitalize="characters"></label>
-      <label>PIN<input id="lp" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••"></label>
+      <label>PIN o contraseña<input id="lp" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••"></label>
       <button id="lb" class="btn primary block lg">Entrar</button>
     </div>
     ${esIOS && !instalada ? '<p class="mut">En iPhone: tocá Compartir → "Agregar a inicio" para usarla como app y recibir avisos.</p>' : ''}
   </div>`;
   const lu = $('#lu'), lp = $('#lp');
-  lu.oninput = () => { lp.inputMode = lu.value.trim().toLowerCase() === 'admin' ? 'text' : 'numeric'; };
+  // las casas entran con PIN numérico; el admin y los operadores con contraseña
+  lu.oninput = () => { lp.inputMode = /^casa/i.test(lu.value.trim()) || !lu.value.trim() ? 'numeric' : 'text'; };
   const go = async () => {
     const u = lu.value.trim().toLowerCase().replace(/\s+/g, '');
     const p = lp.value;
@@ -303,29 +310,67 @@ function pintarShell() {
   $('#app').innerHTML = `<header id="hdr"></header><main id="view"></main><nav id="nav"></nav>`;
   pintarHeader(); pintarNav();
 }
+const nombreRol = () => isAdmin() ? 'Administrador' : isOper() ? 'Operador' + (S.perfil.usuario ? ' · ' + S.perfil.usuario : '') : S.perfil.casaId;
 function pintarHeader() {
   const h = $('#hdr'); if (!h) return;
   const faltanAvisos = avisosPosibles() && Notification.permission === 'default';
-  h.innerHTML = `<div><b>${esc(cfg().nombre)}</b><small>${isAdmin() ? 'Administrador' : esc(S.perfil.casaId)}</small></div>
-    <div class="acc">${faltanAvisos ? '<button id="hav">🔔 Avisos</button>' : ''}<button id="hsal" title="Salir">Salir</button></div>`;
+  const volver = !esRaiz(location.hash);
+  h.innerHTML = `<div class="hizq">${volver ? `<button id="hvol" class="hb ic" title="Volver a la pantalla anterior" aria-label="Volver">${I('atras')}</button>` : ''}
+      <div class="htit"><b>${esc(cfg().nombre)}</b><small>${esc(nombreRol())}</small></div></div>
+    <div class="acc">${faltanAvisos ? `<button id="hav" class="hb" title="Activar avisos">${I('campana')}<span class="hide-sm">Avisos</span></button>` : ''}<button id="hsal" class="hb" title="Cerrar sesión">${I('salir')}<span>Cerrar sesión</span></button></div>`;
+  if ($('#hvol')) $('#hvol').onclick = volverAtras;
   if ($('#hav')) $('#hav').onclick = () => registrarToken(true);
-  $('#hsal').onclick = () => { if (confirm('¿Cerrar sesión?')) signOut(auth); };
+  $('#hsal').onclick = () => { if (confirm('¿Cerrar sesión en este dispositivo?\nPara volver a entrar vas a necesitar tu usuario y PIN/contraseña.')) signOut(auth); };
 }
-const NAV_CASA = [['#/mi-casa', '🏠', 'Mi casa'], ['#/subir', '📤', 'Subir'], ['#/avisos', '📣', 'Avisos'], ['#/estado', '📊', 'Estado'], ['#/reportes', '📄', 'Reportes']];
-const NAV_ADMIN = [['#/admin/pendientes', '📥', 'Pendientes'], ['#/admin/egresos', '💸', 'Gastos'], ['#/estado', '📊', 'Estado'], ['#/reportes', '📄', 'Reportes'], ['#/admin/mas', '⚙️', 'Más']];
+const NAV_CASA = [['#/mi-casa', 'casa', 'Mi casa'], ['#/subir', 'subir', 'Subir'], ['#/avisos', 'megafono', 'Avisos'], ['#/estado', 'grafico', 'Estado'], ['#/reportes', 'documento', 'Reportes']];
+const NAV_ADMIN = [['#/admin/pendientes', 'bandeja', 'Pendientes'], ['#/admin/egresos', 'billetera', 'Gastos'], ['#/estado', 'grafico', 'Estado'], ['#/reportes', 'documento', 'Reportes'], ['#/admin/mas', 'mas', 'Más']];
+const NAV_OPER = [['#/admin/egresos', 'billetera', 'Gastos'], ['#/admin/pago', 'recibo', 'Pago'], ['#/admin/avisos', 'megafono', 'Avisos'], ['#/estado', 'grafico', 'Estado'], ['#/admin/mas', 'mas', 'Más']];
+const navRol = () => isAdmin() ? NAV_ADMIN : isOper() ? NAV_OPER : NAV_CASA;
+const esRaiz = h => navRol().some(([href]) => href === h);
+// pestaña del menú de abajo a la que pertenece cada pantalla
+function pestana(h) {
+  const tabs = navRol().map(x => x[0]);
+  if (tabs.includes(h)) return h;
+  if (/^#\/admin\/pendiente\//.test(h)) return '#/admin/pendientes';
+  if (/^#\/subir\//.test(h)) return '#/subir';
+  if (/^#\/admin\//.test(h) || (isOper() && h === '#/reportes')) return '#/admin/mas';
+  return '';
+}
+// pantalla "de arriba" cuando no hay historial (p. ej. se abrió desde una notificación)
+function padre(h) {
+  if (/^#\/admin\/pendiente\//.test(h)) return '#/admin/pendientes';
+  if (/^#\/subir\//.test(h)) return '#/mi-casa';
+  if (/^#\/egreso\//.test(h)) return isStaff() ? '#/admin/egresos' : '#/estado';
+  if (/^#\/admin\//.test(h) || h === '#/reportes') return '#/admin/mas';
+  return inicio();
+}
 function pintarNav() {
   const n = $('#nav'); if (!n) return;
   const pend = S.comps.filter(c => c.estado === 'pendiente').length;
-  const h = location.hash;
-  n.innerHTML = (isAdmin() ? NAV_ADMIN : NAV_CASA).map(([href, ic, t]) => {
-    const on = h.startsWith(href) || (href === '#/admin/pendientes' && h.startsWith('#/admin/pendiente/')) || (href === '#/admin/mas' && /#\/admin\/(casas|pago|pagos|banco|config|avisos)/.test(h));
+  const act = pestana(location.hash);
+  n.innerHTML = navRol().map(([href, ic, t]) => {
     const nAv = href === '#/avisos' ? avisosNoLeidos() : 0;
     const badge = href === '#/admin/pendientes' && pend ? `<i>${pend}</i>` : nAv ? `<i>${nAv}</i>` : '';
-    return `<a href="${href}" class="${on ? 'on' : ''}"><span>${ic}</span>${t}${badge}</a>`;
+    return `<a href="${href}" class="${href === act ? 'on' : ''}">${T(ic)}${t}${badge}</a>`;
   }).join('');
 }
 
+// ---------- historial (botón Volver) ----------
+const pila = [];
+function registrarNav(h) {
+  if (S.reemplazo) { S.reemplazo = false; pila[pila.length - 1] = h; return; }
+  if (pila.length > 1 && pila[pila.length - 2] === h) pila.pop();
+  else if (pila[pila.length - 1] !== h) pila.push(h);
+  if (pila.length > 50) pila.shift();
+}
+function irReemplazando(h) { S.reemplazo = true; location.replace(h); }
+function volverAtras() {
+  if (pila.length > 1) history.back();
+  else irReemplazando(padre(location.hash));
+}
+
 // ---------- rutas ----------
+// rol: 'admin' = solo administrador · 'staff' = administrador y operador · 'casa' = copropietarios
 const RUTAS = [
   [/^#\/estado$/, vEstado, true],
   [/^#\/egreso\/(.+)$/, vEgreso, true],
@@ -334,34 +379,36 @@ const RUTAS = [
   [/^#\/subir(?:\/rechazo\/(.+))?$/, vSubir, false, 'casa'],
   [/^#\/admin\/pendientes$/, vPendientes, true, 'admin'],
   [/^#\/admin\/pendiente\/(.+)$/, vPendiente, false, 'admin'],
-  [/^#\/admin\/egresos$/, vEgresos, false, 'admin'],
-  [/^#\/admin\/mas$/, vMas, false, 'admin'],
+  [/^#\/admin\/egresos$/, vEgresos, false, 'staff'],
+  [/^#\/admin\/mas$/, vMas, false, 'staff'],
   [/^#\/admin\/casas$/, vCasas, false, 'admin'],
-  [/^#\/admin\/pago$/, vPagoManual, false, 'admin'],
-  [/^#\/admin\/pagos$/, vPagos, true, 'admin'],
+  [/^#\/admin\/pago$/, vPagoManual, false, 'staff'],
+  [/^#\/admin\/pagos$/, vPagos, true, 'staff'],
   [/^#\/admin\/banco$/, vBanco, false, 'admin'],
-  [/^#\/admin\/avisos$/, vAvisosAdmin, false, 'admin'],
+  [/^#\/admin\/avisos$/, vAvisosAdmin, false, 'staff'],
+  [/^#\/admin\/operadores$/, vOperadores, false, 'admin'],
   [/^#\/avisos$/, vAvisos, true, 'casa'],
   [/^#\/admin\/config$/, vConfig, false, 'admin'],
 ];
-const inicio = () => isAdmin() ? '#/admin/pendientes' : '#/mi-casa';
+const inicio = () => isAdmin() ? '#/admin/pendientes' : isOper() ? '#/admin/egresos' : '#/mi-casa';
+const puede = r => !r || (r === 'admin' ? isAdmin() : r === 'staff' ? isStaff() : !isStaff());
 function route(nuevo) {
   if (!S.ready || !view()) return;
   const h = location.hash;
-  for (const [re, fn, live, rol] of RUTAS) {
+  for (const [re, fn, live, r] of RUTAS) {
     const m = h.match(re);
     if (!m) continue;
-    if ((rol === 'admin' && !isAdmin()) || (rol === 'casa' && isAdmin())) break;
+    if (!puede(r)) break;
     S.live = live; S.onData = null;
     S.unsubVista.forEach(f => f()); S.unsubVista = [];
-    pintarNav();
+    pintarNav(); pintarHeader();
     fn(...m.slice(1));
     if (nuevo) window.scrollTo(0, 0);
     return;
   }
-  location.replace(inicio());
+  irReemplazando(inicio());
 }
-window.addEventListener('hashchange', () => route(true));
+window.addEventListener('hashchange', () => { registrarNav(location.hash); route(true); });
 
 // ---------- vistas: todos ----------
 function vEstado() {
@@ -405,10 +452,12 @@ function vEgreso(id) {
     </div>
     <div class="imgbox" id="eimg">Cargando…</div>
     <a class="btn block" href="#/estado">Ver estado general</a>
-    ${isAdmin() && e.estado !== 'anulado' ? '<button id="eanu" class="btn block" style="margin-top:10px;color:var(--bad)">Anular este gasto</button>' : ''}`;
+    ${puedeAnular(e) ? '<button id="eanu" class="btn block" style="margin-top:10px;color:var(--bad)">Anular este gasto</button>' : ''}`;
   mostrarImagen(e.imgId, '#eimg');
   if ($('#eanu')) $('#eanu').onclick = () => anularEgreso(e);
 }
+// el operador solo anula gastos que todavía no se conciliaron con el banco
+const puedeAnular = e => e.estado !== 'anulado' && (isAdmin() || (isOper() && e.estado === 'registrado' && !e.bancoId));
 async function anularEgreso(e) {
   const motivo = prompt(`Anular gasto de ${fmt(e.monto)} Bs (${e.categoria}).\nMotivo (lo ven todos):`);
   if (motivo === null) return;
@@ -433,7 +482,7 @@ function vMiCasa() {
       <p style="font-size:18px;margin:10px 0 4px">${deudaTxt}</p>
       <div class="mut">${cu.pagadoHasta ? 'Pagado hasta ' + mesNom(cu.pagadoHasta) : 'Sin meses pagados desde el inicio'} · Expensa actual ${fmt(expensaHoy())} Bs</div>
     </div>
-    <a class="btn primary block lg" href="#/subir">📤 Subir comprobante</a>
+    <a class="btn primary block lg" href="#/subir">${I('subir')} Subir comprobante</a>
     ${cu.impagos.length ? `<div class="card" style="margin-top:12px"><h3>Pendiente de pago</h3><table>
       ${cu.impagos.map(c => `<tr><td>${esc(c.concepto)}</td><td class="n">${fmt(c.monto - c.pagado)}</td></tr>`).join('')}
       <tr class="tot"><td>Total</td><td class="n">${fmt(cu.deuda)}</td></tr></table></div>` : ''}
@@ -468,7 +517,7 @@ function vSubir(rechazoId) {
       const img = await addDoc(collection(db, 'imagenes'), { data: P.dataUrl, casaId, publica: false, creado: serverTimestamp() });
       const ref = await addDoc(collection(db, 'comprobantes'), { casaId, uid: S.user.uid, imgId: img.id, hash: P.hash, estado: 'pendiente', monto: 0, origen: 'app', creado: serverTimestamp() });
       notificar('comprobante', ref.id);
-      $('#sbox').innerHTML = `<div class="ok-grande"><div>✅</div><b>Comprobante enviado</b><p class="mut">Te avisamos cuando se apruebe.</p></div>
+      $('#sbox').innerHTML = `<div class="ok-grande">${T('okCirculo', 'xl ok')}<b>Comprobante enviado</b><p class="mut">Te avisamos cuando se apruebe.</p></div>
         <a class="btn primary block lg" href="#/mi-casa">Ver mi casa</a>`;
     } catch (e) { toast('No se pudo enviar: ' + e.message, 5000); b.disabled = false; b.textContent = 'Enviar comprobante'; }
   };
@@ -535,14 +584,14 @@ function vPendiente(id) {
     </div>` : `<div class="card">
       ${c.monto ? `<div class="row"><span>Monto</span><b ${c.estado === 'anulado' ? 'style="text-decoration:line-through"' : ''}>${fmt(c.monto)} Bs${c.meses > 1 ? ' (×' + c.meses + ')' : ''}</b></div><div class="row"><span>Fecha</span><span>${fFecha(c.fecha)}</span></div>` : ''}
       ${c.motivo ? `<div>Motivo: ${esc(c.motivo)}</div>` : ''}
-      <button id="pvolver" class="btn block" style="margin-top:12px">↩ Volver a pendiente</button>
+      <button id="pvolver" class="btn block" style="margin-top:12px">${I('deshacer')} Volver a pendiente</button>
       ${c.estado === 'aprobado' || c.estado === 'conciliado' ? '<button id="panu" class="btn block" style="margin-top:8px;color:var(--bad)">Anular pago</button>' : ''}
     </div>`}
     <a class="btn block" href="#/admin/pendientes">Ver todos los pendientes</a>`;
   mostrarImagen(c.imgId, '#pimg');
   const siguiente = () => {
     const sig = S.comps.filter(x => x.estado === 'pendiente' && x.id !== id).sort((a, b) => tsMs(a) - tsMs(b))[0];
-    location.hash = sig ? '#/admin/pendiente/' + sig.id : '#/admin/pendientes';
+    irReemplazando(sig ? '#/admin/pendiente/' + sig.id : '#/admin/pendientes');
   };
   if (pend) {
     const SP = selectorPago($('#pmult'), $('#pmonto'), () => c.casaId);
@@ -592,23 +641,31 @@ function vEgresos() {
     <div class="card"><h3>Registrar gasto</h3>
       <div class="grid2"><label>Fecha<input id="ef" type="date" value="${hoy()}"></label>
       <label>Monto (Bs)<input id="em" type="number" inputmode="decimal" step="0.01"></label></div>
-      <label>Categoría<select id="ec">${cfg().categorias.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
+      <label>Categoría<select id="ec">${opcionesCat()}</select></label>
       <label>Detalle<input id="ed" placeholder="Ej.: factura CRE noviembre"></label>
       ${zonaArchivo('ezona', 'Foto de la factura o recibo', 'Opcional · imagen o PDF')}
-      <button id="eg" class="btn primary block lg" style="margin-top:12px">Guardar y notificar</button>
+      <button id="eg" class="btn primary block lg" style="margin-top:12px">${I('enviar')} Guardar y notificar</button>
     </div>
     <div class="card"><div class="row"><h3 style="margin:0">Registrados</h3><input id="emes" type="month" value="${mesActual()}"></div><div id="elista" class="list" style="margin-top:8px"></div></div>`;
   const Z = enlazarZona('ezona');
+  let catAnt = $('#ec').value;
+  $('#ec').onchange = async () => {
+    if ($('#ec').value !== NUEVA_CAT) { catAnt = $('#ec').value; return; }
+    const nueva = await crearCategoria();
+    $('#ec').innerHTML = opcionesCat();
+    $('#ec').value = nueva || catAnt; catAnt = $('#ec').value;
+  };
   $('#eg').onclick = async () => {
     const monto = r2($('#em').value), fecha = $('#ef').value || hoy(), categoria = $('#ec').value, detalle = $('#ed').value.trim();
     if (!(monto > 0)) return toast('Monto inválido');
+    if (!categoria || categoria === NUEVA_CAT) return toast('Elegí la categoría');
     const b = $('#eg'); b.disabled = true; b.textContent = 'Guardando…';
     try {
       const P = Z.get();
       let imgId = '';
       if (P) imgId = (await addDoc(collection(db, 'imagenes'), { data: P.dataUrl, casaId: '', publica: true, creado: serverTimestamp() })).id;
       const saldoNuevo = r2(saldo() - monto);
-      const ref = await addDoc(collection(db, 'egresos'), { fecha, categoria, monto, detalle, imgId, estado: 'registrado', creado: serverTimestamp() });
+      const ref = await addDoc(collection(db, 'egresos'), { fecha, categoria, monto, detalle, imgId, estado: 'registrado', cargadoPor: S.user.uid, creado: serverTimestamp() });
       notificar('gasto', ref.id, { saldo: saldoNuevo });
       toast('Gasto registrado y notificado');
       $('#em').value = ''; $('#ed').value = ''; Z.reset();
@@ -619,9 +676,9 @@ function vEgresos() {
     const m = $('#emes')?.value || ''; const el = $('#elista'); if (!el) return;
     const items = S.egresos.filter(e => !m || (e.fecha || '').startsWith(m)).sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || tsMs(b) - tsMs(a));
     el.innerHTML = items.map(e => { const an = e.estado === 'anulado'; return `<div class="it">
-      <a href="#/egreso/${e.id}" style="flex:1;text-decoration:none;color:inherit${an ? ';opacity:.55' : ''}">${fFecha(e.fecha)} · ${esc(e.categoria)}${an ? ' <span class="chip neu">Anulado</span>' : ''}${e.bancoId ? ' 🏦' : ''}<br><span class="mut">${esc(an ? 'Motivo: ' + (e.motivo || '') : (e.detalle || ''))}</span></a>
+      <a href="#/egreso/${e.id}" style="flex:1;text-decoration:none;color:inherit${an ? ';opacity:.55' : ''}">${fFecha(e.fecha)} · ${esc(e.categoria)}${an ? ' <span class="chip neu">Anulado</span>' : ''}${e.bancoId ? ' ' + I('banco', 'mut') : ''}<br><span class="mut">${esc(an ? 'Motivo: ' + (e.motivo || '') : (e.detalle || ''))}</span></a>
       <b style="${an ? 'text-decoration:line-through;opacity:.55' : ''}">${fmt(e.monto)}</b>
-      ${an ? '' : `<button class="btn" data-anu="${e.id}" title="Anular">Anular</button>`}</div>`; }).join('')
+      ${puedeAnular(e) ? `<button class="btn" data-anu="${e.id}" title="Anular">Anular</button>` : ''}</div>`; }).join('')
       + (items.length ? `<div class="it"><b>Total vigente</b><b>${fmt(suma(vigentes(items)))} Bs</b></div>` : '<div class="mut">Sin gastos en este mes</div>');
     $$('[data-anu]', el).forEach(btn => btn.onclick = () => { const e = S.egresos.find(x => x.id === btn.dataset.anu); if (e) anularEgreso(e); });
   };
@@ -629,18 +686,39 @@ function vEgresos() {
   S.onData = lista; lista();
 }
 
+// ---------- categorías de gasto (las puede agregar el admin o el operador) ----------
+const NUEVA_CAT = '__nueva__';
+const opcionesCat = () => cfg().categorias.map(c => `<option>${esc(c)}</option>`).join('') + `<option value="${NUEVA_CAT}">＋ Nueva categoría…</option>`;
+async function crearCategoria() {
+  const n = (prompt('Nombre de la nueva categoría de gasto:') || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+  if (!n) return '';
+  const ya = cfg().categorias.find(c => c.toLowerCase() === n.toLowerCase());
+  if (ya) { toast('Esa categoría ya existe'); return ya; }
+  try {
+    // se agrega al final; el operador no puede borrar ni renombrar las existentes (lo controlan las reglas)
+    await updateDoc(doc(db, 'config', 'general'), { categorias: [...cfg().categorias, n] });
+    toast('Categoría "' + n + '" creada');
+    return n;
+  } catch (e) { toast('No se pudo crear: ' + e.message, 5000); return ''; }
+}
+
+const itemMas = (href, ic, t, sub = '') => `<a class="it" href="${href}"><span class="li">${T(ic)}<span>${t}${sub ? `<br><span class="mut">${sub}</span>` : ''}</span></span>${I('derecha', 'mut')}</a>`;
 function vMas() {
   view().innerHTML = `
     <h2>Más</h2>
     <div class="card list">
-      <a class="it" href="#/admin/casas"><span>🏘️ Casas, PINs y deudas iniciales</span><span>›</span></a>
-      <a class="it" href="#/admin/pagos"><span>📚 Historial de pagos</span><span>›</span></a>
-      <a class="it" href="#/admin/banco"><span>🏦 Conciliar con el banco</span><span>›</span></a>
-      <a class="it" href="#/admin/pago"><span>🧾 Registrar pago manual</span><span>›</span></a>
-      <a class="it" href="#/admin/avisos"><span>📣 Enviar aviso a los copropietarios</span><span>›</span></a>
-      <a class="it" href="#/admin/config"><span>⚙️ Configuración</span><span>›</span></a>
+      ${isAdmin() ? `
+      ${itemMas('#/admin/casas', 'casas', 'Casas, PINs y deudas iniciales')}
+      ${itemMas('#/admin/pagos', 'libro', 'Historial de pagos')}
+      ${itemMas('#/admin/banco', 'banco', 'Conciliar con el banco')}
+      ${itemMas('#/admin/pago', 'recibo', 'Registrar pago manual')}
+      ${itemMas('#/admin/avisos', 'megafono', 'Enviar aviso a los copropietarios')}
+      ${itemMas('#/admin/operadores', 'operador', 'Usuarios operadores', 'Cargan gastos, pagos y avisos sin tocar la configuración')}
+      ${itemMas('#/admin/config', 'ajustes', 'Configuración')}` : `
+      ${itemMas('#/admin/pagos', 'libro', 'Historial de pagos')}
+      ${itemMas('#/reportes', 'documento', 'Reportes')}`}
     </div>
-    <button class="btn block" id="mav">🔔 Activar avisos en este dispositivo</button>`;
+    <button class="btn block" id="mav">${I('campana')} Activar avisos en este dispositivo</button>`;
   $('#mav').onclick = () => registrarToken(true);
 }
 
@@ -657,8 +735,10 @@ function vPagos() {
     <div class="card list" id="hl"></div>`;
   const items = S.comps.filter(c => (!f.casa || c.casaId === f.casa) && (!f.estado || c.estado === f.estado) && (!f.mes || (c.fecha || '').startsWith(f.mes)))
     .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || tsMs(b) - tsMs(a));
-  $('#hl').innerHTML = items.map(c => `<a class="it" href="#/admin/pendiente/${c.id}">
-      <span><b>${esc(c.casaId)}</b> · ${c.fecha ? fFecha(c.fecha) : fTs(c.creado)}${c.origen === 'admin' ? ' · manual' : ''}<br><span class="mut">${c.monto ? fmt(c.monto) + ' Bs' : ''}${c.meses > 1 ? ' (×' + c.meses + ')' : ''}</span></span>${chipEstado(c.estado)}</a>`).join('')
+  // el operador ve el historial pero no abre el detalle (aprobar/anular es del administrador)
+  const tag = isAdmin() ? 'a' : 'div';
+  $('#hl').innerHTML = items.map(c => `<${tag} class="it" ${isAdmin() ? `href="#/admin/pendiente/${c.id}"` : ''}>
+      <span><b>${esc(c.casaId)}</b> · ${c.fecha ? fFecha(c.fecha) : fTs(c.creado)}${c.origen === 'admin' ? ' · manual' : ''}<br><span class="mut">${c.monto ? fmt(c.monto) + ' Bs' : ''}${c.meses > 1 ? ' (×' + c.meses + ')' : ''}</span></span>${chipEstado(c.estado)}</${tag}>`).join('')
     + (items.length ? `<div class="it"><b>Total aprobado</b><b>${fmt(suma(aprobados(items)))} Bs</b></div>` : '<div class="mut">Sin pagos con ese filtro</div>');
   const upd = () => { S.filtroPagos = { casa: $('#hc').value, mes: $('#hm').value, estado: $('#he').value }; route(false); };
   $('#hc').onchange = upd; $('#hm').onchange = upd; $('#he').onchange = upd;
@@ -675,7 +755,7 @@ function vPagoManual() {
       <div class="grid2"><label>Monto (Bs)<input id="mm" type="number" inputmode="decimal" step="0.01"></label>
       <label>Fecha<input id="mf" type="date" value="${hoy()}"></label></div>
       ${zonaArchivo('mzona', 'Comprobante', 'Opcional · imagen o PDF')}
-      <button id="mg" class="btn primary block lg" style="margin-top:12px">Registrar pago</button>
+      <button id="mg" class="btn primary block lg" style="margin-top:12px">${I('ok')} Registrar pago</button>
     </div>`;
   const SP = selectorPago($('#mmult'), $('#mm'), () => $('#mc').value);
   $('#mc').onchange = () => SP.repintar();
@@ -690,10 +770,10 @@ function vPagoManual() {
       if (P && await existeDuplicado(P.hash)) { toast('Ese comprobante ya está registrado.', 4000); b.disabled = false; return; }
       let imgId = '';
       if (P) imgId = (await addDoc(collection(db, 'imagenes'), { data: P.dataUrl, casaId, publica: false, creado: serverTimestamp() })).id;
-      const ref = await addDoc(collection(db, 'comprobantes'), { casaId, uid: S.user.uid, imgId, hash: P?.hash || '', estado: 'aprobado', monto, ...SP.get(), fecha, motivo: '', origen: 'admin', creado: serverTimestamp(), resueltoEn: serverTimestamp() });
+      const ref = await addDoc(collection(db, 'comprobantes'), { casaId, uid: S.user.uid, imgId, hash: P?.hash || '', estado: 'aprobado', monto, ...SP.get(), fecha, motivo: '', origen: 'admin', cargadoPor: S.user.uid, creado: serverTimestamp(), resueltoEn: serverTimestamp() });
       notificar('resolucion', ref.id);
       toast(`Pago de ${casaId} registrado`);
-      location.hash = '#/admin/pagos';
+      irReemplazando('#/admin/pagos');
     } catch (e) { toast('Error: ' + e.message, 5000); b.disabled = false; }
   };
 }
@@ -747,7 +827,7 @@ function vCasas() {
         <div class="row"><h3 style="margin:0">${esc(k.id)}</h3>${chipDeuda(cu)}</div>
         <div class="grid2"><label>Titular<input class="ct" value="${esc(k.titular || '')}"></label>
         <label>Deuda inicial (Bs)<input class="cd" type="number" inputmode="decimal" step="0.01" value="${+k.deudaInicial || 0}"></label></div>
-        <div class="grid2"><button class="btn primary cg">Guardar</button><button class="btn cr">🔑 PIN nuevo</button></div>
+        <div class="grid2"><button class="btn primary cg">Guardar</button><button class="btn cr">${I('llave')} PIN nuevo</button></div>
       </div>`; }).join('')
       : '<div class="card mut">Todavía no hay casas. Crealas con el lote de abajo.</div>';
     $$('[data-id]', el).forEach(card => {
@@ -764,6 +844,68 @@ function vCasas() {
     });
   };
   S.onData = lista; lista();
+}
+
+// ---------- usuarios operadores (solo el administrador) ----------
+function vOperadores() {
+  view().innerHTML = `
+    <h2>Usuarios operadores</h2>
+    <div class="card">
+      <p class="mut" style="margin-top:0">Un operador entra con su usuario y contraseña y puede: <b>registrar gastos</b>, <b>crear categorías de gasto</b>, <b>registrar pagos manuales</b> y <b>enviar avisos</b>. No puede aprobar comprobantes, conciliar con el banco, tocar casas/PINs ni la configuración.</p>
+      <div class="grid2"><label>Usuario<input id="on" placeholder="tesorero" autocapitalize="none"></label>
+      <label>Contraseña (vacío = aleatoria)<input id="op" autocomplete="new-password" placeholder="mín. 6 caracteres"></label></div>
+      <label>Nombre (opcional)<input id="onom" placeholder="Ej.: Juan Pérez"></label>
+      <button id="ocrear" class="btn primary block">${I('mas1')} Crear operador</button>
+    </div>
+    <div id="ores"></div>
+    <div id="olista"><div class="card mut">Cargando…</div></div>`;
+  const mostrar = (usuario, clave, titulo) => {
+    $('#ores').innerHTML = `<div class="card"><h3>${titulo}</h3>
+      <pre class="mono" style="white-space:pre-wrap;margin:0">Usuario: ${esc(usuario)}\nContraseña: ${esc(clave)}</pre>
+      <p class="mut">Anotala ahora: no se vuelve a mostrar.</p><button class="btn block" id="ocopy">Copiar</button></div>`;
+    $('#ocopy').onclick = () => navigator.clipboard.writeText(`Usuario: ${usuario}\nContraseña: ${clave}`).then(() => toast('Copiado'));
+    window.scrollTo(0, 0);
+  };
+  const cargar = async () => {
+    const el = $('#olista'); if (!el) return;
+    try {
+      const s = await getDocs(query(collection(db, 'usuarios'), where('rol', '==', 'operador')));
+      const us = s.docs.map(d => ({ uid: d.id, ...d.data() })).sort((a, b) => (a.usuario || '').localeCompare(b.usuario || ''));
+      if (!$('#olista')) return;
+      el.innerHTML = us.length ? `<div class="card list">${us.map(u => `<div class="it" data-u="${esc(u.uid)}">
+          <span class="li">${T('operador')}<span><b>${esc(u.usuario || '—')}</b>${u.nombre ? `<br><span class="mut">${esc(u.nombre)}</span>` : ''}</span></span>
+          <span style="display:flex;gap:6px"><button class="btn oclave" title="Contraseña nueva">${I('llave')}</button><button class="btn obor" title="Eliminar" style="color:var(--bad)">${I('borrar')}</button></span></div>`).join('')}</div>`
+        : '<div class="card mut">Todavía no hay operadores.</div>';
+      $$('[data-u]', el).forEach(row => {
+        const u = us.find(x => x.uid === row.dataset.u);
+        row.querySelector('.oclave').onclick = async () => {
+          const clave = prompt(`Contraseña nueva para ${u.usuario} (vacío = aleatoria, mín. 6 caracteres):`);
+          if (clave === null) return;
+          try { const r = await api('claveOperador', { uid: u.uid, clave: clave.trim() }); mostrar(r.usuario, r.clave, 'Contraseña nueva'); }
+          catch (e) { toast('Error: ' + e.message, 5000); }
+        };
+        row.querySelector('.obor').onclick = async () => {
+          if (!confirm(`¿Eliminar al operador ${u.usuario}? Ya no va a poder entrar. Lo que cargó queda registrado.`)) return;
+          try { await api('borrarOperador', { uid: u.uid }); toast('Operador eliminado'); cargar(); }
+          catch (e) { toast('Error: ' + e.message, 5000); }
+        };
+      });
+    } catch (e) { el.innerHTML = `<div class="aviso bad">No se pudo leer la lista: ${esc(e.message)}</div>`; }
+  };
+  $('#ocrear').onclick = async () => {
+    const usuario = $('#on').value.trim().toLowerCase(), clave = $('#op').value.trim(), nombre = $('#onom').value.trim();
+    if (!/^[a-z][a-z0-9._-]{2,29}$/.test(usuario)) return toast('Usuario: 3 a 30 letras/números, empezando con letra', 4000);
+    if (clave && clave.length < 6) return toast('La contraseña debe tener al menos 6 caracteres');
+    const b = $('#ocrear'); b.disabled = true;
+    try {
+      const r = await api('crearOperador', { usuario, clave, nombre });
+      mostrar(r.usuario, r.clave, 'Operador creado');
+      $('#on').value = ''; $('#op').value = ''; $('#onom').value = '';
+      cargar();
+    } catch (e) { toast('Error: ' + e.message, 5000); }
+    b.disabled = false;
+  };
+  cargar();
 }
 
 function vConfig() {
@@ -796,9 +938,9 @@ function vConfig() {
       <textarea id="gcat" style="width:100%" rows="7">${esc(c.categorias.join('\n'))}</textarea>
       <div class="mut">Una por línea.</div>
     </div>
-    <button id="gg" class="btn primary block lg sticky-save">Guardar configuración</button>
+    <button id="gg" class="btn primary block lg sticky-save">${I('guardar')} Guardar configuración</button>
     <div class="card" style="margin-top:24px;border-color:var(--bad)"><h3 style="color:var(--bad)">Zona peligrosa</h3>
-      <p class="mut">Borra <b>todos</b> los pagos, gastos y comprobantes. Quedan las casas, los PINs y esta configuración. No se puede deshacer.</p>
+      <p class="mut">Borra <b>todos</b> los pagos, gastos, comprobantes y lo importado del banco. Quedan las casas, los PINs, los operadores y esta configuración. No se puede deshacer.</p>
       <button id="greset" class="btn danger block">Borrar todos los movimientos</button></div>`;
   // lee las cuotas de pantalla; el id se conserva para que los pagos dirigidos sigan apuntando a su cuota
   const leerExtras = () => $$('#gext .xt').map(el => {
@@ -852,7 +994,8 @@ function vConfig() {
     const b = $('#greset'); b.disabled = true; b.textContent = 'Borrando…';
     try {
       let n = 0;
-      for (const col of ['comprobantes', 'egresos', 'imagenes']) n += await borrarColeccion(col);
+      for (const col of ['comprobantes', 'egresos', 'imagenes', 'banco']) n += await borrarColeccion(col);
+      await updateDoc(doc(db, 'config', 'general'), { banco: deleteField() }).catch(() => {});
       S.imgs = {};
       toast(`Listo: ${n} registros borrados`, 4000);
     } catch (e) { toast('Error: ' + e.message, 5000); }
@@ -983,14 +1126,72 @@ async function importarExtracto(file) {
   return { total: movs.length, nuevos: nuevos.length, auto };
 }
 
+// ---------- descartar una conciliación (p. ej. se importó un extracto que no corresponde) ----------
+async function panelDescartar() {
+  const box = $('#bdpanel'); if (!box) return;
+  box.innerHTML = '<div class="card mut">Revisando…</div>';
+  const movs = (await getDocs(collection(db, 'banco'))).docs.map(d => ({ id: d.id, ...d.data() }));
+  const porId = Object.fromEntries(movs.map(m => [m.id, m]));
+  // creados desde el extracto: pagos con origen 'banco'; gastos con origen 'banco' o (versiones anteriores)
+  // sin foto, conciliados y con la misma fecha y monto que su movimiento
+  const pagosCreados = S.comps.filter(c => c.origen === 'banco');
+  const gastosCreados = S.egresos.filter(e => e.origen === 'banco' || (!e.origen && !e.imgId && e.estado === 'conciliado'
+    && porId[e.bancoId] && porId[e.bancoId].fecha === e.fecha && igual(porId[e.bancoId].debito, e.monto)));
+  const vincP = S.comps.filter(c => c.bancoId && !pagosCreados.includes(c));
+  const vincG = S.egresos.filter(e => e.bancoId && !gastosCreados.includes(e));
+  const chk = (cls, id, txt) => `<label class="chk"><input type="checkbox" class="${cls}" value="${esc(id)}" checked> ${txt}</label>`;
+  box.innerHTML = `<div class="card" style="border-color:var(--bad)">
+    <h3 style="color:var(--bad)">Descartar la conciliación</h3>
+    <p style="margin-top:0">Se borran los <b>${movs.length} movimientos importados</b> del banco y el saldo del extracto. ${vincP.length + vincG.length ? `Los ${vincP.length} pago(s) y ${vincG.length} gasto(s) que se habían cargado a mano y estaban conciliados <b>no se borran</b>: vuelven a "aprobado" / "registrado".` : ''}</p>
+    ${pagosCreados.length ? `<p class="mut">Pagos que se crearon desde el extracto (marcados = se borran):</p>${pagosCreados.map(c => chk('dp', c.id, `${fFecha(c.fecha)} · ${esc(c.casaId)} · ${fmt(c.monto)} Bs`)).join('')}` : ''}
+    ${gastosCreados.length ? `<p class="mut">Gastos que se crearon desde el extracto (marcados = se borran):</p>${gastosCreados.map(e => chk('dg', e.id, `${fFecha(e.fecha)} · ${esc(e.categoria)} · ${fmt(e.monto)} Bs`)).join('')}` : ''}
+    <label class="chk" style="margin-top:10px"><input type="checkbox" id="dolv" checked> Olvidar lo aprendido del extracto (qué depositante es de qué casa y qué beneficiario va a qué categoría)</label>
+    <div class="grid2" style="margin-top:12px"><button class="btn" id="dcanc">Cancelar</button><button class="btn danger" id="dok">${I('reiniciar')} Descartar</button></div>
+  </div>`;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#dcanc').onclick = () => { box.innerHTML = ''; };
+  $('#dok').onclick = async () => {
+    const borrarP = new Set($$('.dp:checked', box).map(x => x.value)), borrarG = new Set($$('.dg:checked', box).map(x => x.value));
+    if (!confirm(`¿Descartar la conciliación?\nSe borran ${movs.length} movimientos del banco, ${borrarP.size} pago(s) y ${borrarG.size} gasto(s) creados desde el extracto. No se puede deshacer.`)) return;
+    const b = $('#dok'); b.disabled = true; b.textContent = 'Descartando…';
+    try {
+      const ops = [];
+      movs.forEach(m => ops.push(['del', doc(db, 'banco', m.id)]));
+      S.comps.forEach(c => {
+        if (borrarP.has(c.id)) ops.push(['del', doc(db, 'comprobantes', c.id)]);
+        else if (c.bancoId || c.estado === 'conciliado') ops.push(['upd', doc(db, 'comprobantes', c.id), { bancoId: '', ...(c.estado === 'conciliado' ? { estado: 'aprobado' } : {}) }]);
+      });
+      S.egresos.forEach(e => {
+        if (borrarG.has(e.id)) ops.push(['del', doc(db, 'egresos', e.id)]);
+        else if (e.bancoId || e.estado === 'conciliado') ops.push(['upd', doc(db, 'egresos', e.id), { bancoId: '', ...(e.estado === 'conciliado' ? { estado: 'registrado' } : {}) }]);
+      });
+      const olvidar = $('#dolv').checked;
+      if (olvidar) Object.values(S.casas).filter(k => k.claves?.length).forEach(k => ops.push(['upd', doc(db, 'casas', k.id), { claves: [] }]));
+      ops.push(['upd', doc(db, 'config', 'general'), { banco: deleteField(), ...(olvidar ? { benef: [] } : {}) }]);
+      for (let i = 0; i < ops.length; i += 400) {
+        const wb = writeBatch(db);
+        ops.slice(i, i + 400).forEach(([t, ref, d]) => t === 'del' ? wb.delete(ref) : wb.update(ref, d));
+        await wb.commit();
+      }
+      box.innerHTML = '';
+      toast('Conciliación descartada. Podés importar el extracto correcto.', 5000);
+    } catch (e) { b.disabled = false; b.innerHTML = I('reiniciar') + ' Descartar'; toast('Error: ' + e.message, 6000); }
+  };
+}
+
 function vBanco() {
   S.banco = S.banco || [];
   view().innerHTML = `
     <h2>Conciliar con el banco</h2>
     <div id="bcuadre"></div>
     <label class="drop" id="bzona"><input type="file" accept=".xls,.xlsx,.csv" hidden>
-      <div class="drop-ic">🏦</div><div class="drop-t">Subir extracto del banco</div><div class="drop-s">Archivo .xls tal cual lo bajás de la banca por internet</div></label>
-    <div id="blista" style="margin-top:14px"></div>`;
+      <div class="drop-ic">${T('banco', 'xl')}</div><div class="drop-t">Subir extracto del banco</div><div class="drop-s">Archivo .xls tal cual lo bajás de la banca por internet</div></label>
+    <div id="blista" style="margin-top:14px"></div>
+    <div class="card" style="margin-top:18px"><h3>¿Importaste un extracto equivocado?</h3>
+      <p class="mut" style="margin-top:0">Descartá la conciliación para empezar de nuevo: se borra lo importado del banco y lo que se creó desde ese extracto. Los pagos y gastos cargados a mano se conservan.</p>
+      <button class="btn block" id="bdesc" style="color:var(--bad)">${I('reiniciar')} Descartar conciliación y empezar de nuevo</button></div>
+    <div id="bdpanel"></div>`;
+  $('#bdesc').onclick = () => panelDescartar().catch(e => toast('Error: ' + e.message, 5000));
   const z = $('#bzona');
   z.querySelector('input').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -1032,7 +1233,7 @@ function pintarBanco() {
       ${pagosSin.length || gastosSin.length ? `<details style="margin-top:8px"><summary style="color:var(--pri)">Ver lo que está en el sistema y no en el banco</summary><div class="list">
         ${pagosSin.map(x => `<a class="it" href="#/admin/pendiente/${x.id}"><span>${fFecha(x.fecha)} · Pago ${esc(x.casaId)}</span><b>${fmt(x.monto)}</b></a>`).join('')}
         ${gastosSin.map(e => `<a class="it" href="#/egreso/${e.id}"><span>${fFecha(e.fecha)} · ${esc(e.categoria)}</span><b>−${fmt(e.monto)}</b></a>`).join('')}</div></details>` : ''}
-      <button class="btn block" id="bauto" style="margin-top:10px">🔄 Emparejar automáticamente</button>
+      <button class="btn block" id="bauto" style="margin-top:10px">${I('refrescar')} Emparejar automáticamente</button>
     </div>`;
     $('#bauto').onclick = async () => { const n = await emparejarAuto(S.banco); toast(n ? `${n} conciliados` : 'No hay coincidencias seguras nuevas'); };
   }
@@ -1064,7 +1265,7 @@ function pintarBanco() {
       </div>`).join('') || '<div class="card mut">Nada pendiente ✓</div>')
     + (hechos.length ? `<details class="card"><summary style="color:var(--pri)">Conciliados e ignorados (${hechos.length})</summary><div class="list">
       ${hechos.map(m => `<div class="it"><span>${fFecha(m.fecha)} · ${esc(m.nombre || m.desc.slice(0, 40))}<br><span class="mut">${m.estado === 'ignorado' ? 'Ignorado' + (m.motivo ? ': ' + esc(m.motivo) : '') : (m.casaId ? esc(m.casaId) : m.tipoVinc === 'egreso' ? 'Gasto' : 'Conciliado')}</span></span>
-        <span style="text-align:right"><b>${m.credito ? '+' + fmt(m.credito) : '−' + fmt(m.debito)}</b><br><button class="btn" data-des="${esc(m.id)}" style="padding:4px 8px;margin-top:4px">Deshacer</button></span></div>`).join('')}</div></details>` : '');
+        <span style="text-align:right"><b>${m.credito ? '+' + fmt(m.credito) : '−' + fmt(m.debito)}</b><br><button class="btn" data-des="${esc(m.id)}" style="padding:4px 8px;margin-top:4px">${I('deshacer')} Deshacer</button></span></div>`).join('')}</div></details>` : '');
 
   // ----- acciones -----
   $$('[data-m]', cont).forEach(card => {
@@ -1113,7 +1314,7 @@ function pintarBanco() {
         try {
           if (gid === 'nuevo') {
             const saldoNuevo = r2(saldo() - m.debito);
-            const ref = await addDoc(collection(db, 'egresos'), { fecha: m.fecha, categoria, monto: m.debito, detalle: card.querySelector('.bdet').value.trim(), imgId: '', estado: 'conciliado', bancoId: m.id, creado: serverTimestamp() });
+            const ref = await addDoc(collection(db, 'egresos'), { fecha: m.fecha, categoria, monto: m.debito, detalle: card.querySelector('.bdet').value.trim(), imgId: '', estado: 'conciliado', bancoId: m.id, origen: 'banco', creado: serverTimestamp() });
             await updateDoc(doc(db, 'banco', m.id), { estado: 'conciliado', tipoVinc: 'egreso', vincId: ref.id });
             notificar('gasto', ref.id, { saldo: saldoNuevo });
           } else {
@@ -1148,7 +1349,7 @@ function pintarBanco() {
 // ---------- avisos (mensajes de difusión) ----------
 const avisoMs = a => a.creado?.toMillis ? a.creado.toMillis() : Date.now();
 const misAvisos = () => S.avisos.filter(a => a.todas || (a.casas || []).includes(S.perfil?.casaId)).sort((a, b) => avisoMs(b) - avisoMs(a));
-const avisosNoLeidos = () => isAdmin() ? 0 : misAvisos().filter(a => avisoMs(a) > (+S.perfil.avisosVistos || 0)).length;
+const avisosNoLeidos = () => isStaff() ? 0 : misAvisos().filter(a => avisoMs(a) > (+S.perfil.avisosVistos || 0)).length;
 const destTxt = a => a.todas ? 'Todas las casas' : (a.casas || []).join(', ');
 
 function vAvisos() {
@@ -1182,7 +1383,7 @@ function vAvisosAdmin() {
         </div>
         <div id="acasas" class="mult" hidden></div>
       </div>
-      <button id="aenv" class="btn primary block lg" style="margin-top:8px">📣 Enviar aviso</button>
+      <button id="aenv" class="btn primary block lg" style="margin-top:8px">${I('megafono')} Enviar aviso</button>
       <button id="acanc" class="btn block" style="margin-top:8px" hidden>Cancelar edición</button>
     </div>
     <h3 style="margin:14px 2px 8px">Enviados</h3><div id="alista"></div>`;
@@ -1203,7 +1404,7 @@ function vAvisosAdmin() {
   });
   const limpiar = () => {
     editando = null; $('#at').value = ''; $('#ax').value = ''; $('#atit').textContent = 'Nuevo aviso';
-    $('#aenv').textContent = '📣 Enviar aviso'; $('#acanc').hidden = true; $('#adestbox').hidden = false;
+    $('#aenv').innerHTML = I('megafono') + ' Enviar aviso'; $('#acanc').hidden = true; $('#adestbox').hidden = false;
   };
   $('#acanc').onclick = limpiar;
   $('#aenv').onclick = async () => {
@@ -1254,15 +1455,15 @@ function vAvisosAdmin() {
 const TIPOS_REP = [['categoria', 'Gastos por categoría'], ['movimientos', 'Movimientos (libro diario)'], ['mensual', 'Resumen mensual'], ['morosidad', 'Deuda por casa'], ['casa', 'Cuenta corriente de una casa']];
 function vReportes() {
   const casas = casasOrden();
-  const miCasa = !isAdmin() ? S.perfil.casaId : '';
+  const miCasa = !isStaff() ? S.perfil.casaId : '';
   view().innerHTML = `
     <h2 class="no-print">Reportes</h2>
     <div class="card no-print">
       <label>Reporte<select id="rt">${TIPOS_REP.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
       <div class="grid2" id="rfechas"><label>Desde<input id="rd" type="date" value="${mesActual()}-01"></label><label>Hasta<input id="rh" type="date" value="${hoy()}"></label></div>
       <label id="rcasa" hidden>Casa<select id="rc">${casas.map(k => `<option ${k.id === miCasa ? 'selected' : ''}>${esc(k.id)}</option>`).join('')}</select></label>
-      <button id="rg" class="btn primary block">Ver reporte</button>
-      <div class="grid2" style="margin-top:10px"><button id="rx" class="btn" disabled>⬇ Excel</button><button id="rp" class="btn" disabled>🖨 PDF / Imprimir</button></div>
+      <button id="rg" class="btn primary block">${I('ojo')} Ver reporte</button>
+      <div class="grid2" style="margin-top:10px"><button id="rx" class="btn" disabled>${I('bajar')} Excel</button><button id="rp" class="btn" disabled>${I('imprimir')} PDF / Imprimir</button></div>
     </div>
     <div class="card" id="rep"></div>`;
   const ajustar = () => { const t = $('#rt').value; $('#rcasa').hidden = t !== 'casa'; $('#rfechas').hidden = t === 'morosidad' || t === 'casa'; };

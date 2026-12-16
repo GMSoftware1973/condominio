@@ -7,6 +7,10 @@ service cloud.firestore {
     // Solo cuentan los usuarios creados por el administrador (tienen documento en /usuarios)
     function isMember() { return signedIn() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)); }
     function isAdmin() { return isMember() && perfil().rol == 'admin'; }
+    // operador: carga gastos, pagos manuales, avisos y categorías; no toca configuración, casas ni banco
+    function isOper() { return isMember() && perfil().rol == 'operador'; }
+    function isStaff() { return isMember() && perfil().rol in ['admin', 'operador']; }
+    function cambia() { return request.resource.data.diff(resource.data).affectedKeys(); }
     function miCasa() { return perfil().casaId; }
 
     match /usuarios/{uid} {
@@ -19,6 +23,12 @@ service cloud.firestore {
     match /config/{docId} {
       allow read: if isMember();
       allow write: if isAdmin();
+      // el operador solo puede AGREGAR categorías de gasto (no borrar ni renombrar)
+      allow update: if isOper() && docId == 'general'
+        && cambia().hasOnly(['categorias'])
+        && request.resource.data.categorias is list
+        && request.resource.data.categorias.size() <= 100
+        && (!('categorias' in resource.data) || request.resource.data.categorias.hasAll(resource.data.categorias));
     }
 
     match /casas/{casaId} {
@@ -29,10 +39,29 @@ service cloud.firestore {
     match /egresos/{id} {
       allow read: if isMember();
       allow write: if isAdmin();
+      allow create: if isOper()
+        && request.resource.data.keys().hasOnly(['fecha', 'categoria', 'monto', 'detalle', 'imgId', 'estado', 'cargadoPor', 'creado'])
+        && request.resource.data.estado == 'registrado'
+        && request.resource.data.cargadoPor == request.auth.uid
+        && request.resource.data.monto is number && request.resource.data.monto > 0;
+      // el operador puede anular un gasto que todavía no se concilió con el banco
+      allow update: if isOper()
+        && resource.data.estado == 'registrado'
+        && request.resource.data.estado == 'anulado'
+        && cambia().hasOnly(['estado', 'motivo', 'anuladoEn', 'bancoId']);
     }
 
     match /comprobantes/{id} {
       allow read: if isMember();
+      // pago manual cargado por el operador: queda aprobado (como cuando lo carga el admin)
+      allow create: if isOper()
+        && request.resource.data.keys().hasOnly(['casaId', 'uid', 'imgId', 'hash', 'estado', 'monto', 'meses', 'aplicaA', 'fecha', 'motivo', 'origen', 'cargadoPor', 'creado', 'resueltoEn'])
+        && request.resource.data.estado == 'aprobado'
+        && request.resource.data.origen == 'admin'
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.cargadoPor == request.auth.uid
+        && request.resource.data.monto is number && request.resource.data.monto > 0
+        && exists(/databases/$(database)/documents/casas/$(request.resource.data.casaId));
       allow create: if isAdmin() || (
         isMember()
         && request.resource.data.keys().hasOnly(['casaId', 'uid', 'imgId', 'hash', 'estado', 'monto', 'origen', 'creado'])
@@ -44,10 +73,10 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // avisos de difusión: los envía el admin, los leen todos los copropietarios
+    // avisos de difusión: los envía el admin o el operador, los leen todos los copropietarios
     match /avisos/{id} {
       allow read: if isMember();
-      allow write: if isAdmin();
+      allow write: if isStaff();
     }
 
     // movimientos importados del extracto bancario: solo el administrador
@@ -57,8 +86,8 @@ service cloud.firestore {
 
     match /imagenes/{id} {
       // comprobantes de pago: solo la casa dueña y el admin; fotos de gastos (publica): todos
-      allow read: if isAdmin() || (isMember() && (resource.data.publica == true || resource.data.casaId == miCasa()));
-      allow create: if isAdmin() || (
+      allow read: if isStaff() || (isMember() && (resource.data.publica == true || resource.data.casaId == miCasa()));
+      allow create: if isStaff() || (
         isMember()
         && request.resource.data.casaId == miCasa()
         && request.resource.data.publica == false

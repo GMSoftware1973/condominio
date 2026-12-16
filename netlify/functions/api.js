@@ -1,4 +1,4 @@
-// Función de Netlify: alta de casas, PINs y notificaciones push (usa Firebase Admin).
+// Función de Netlify: alta de casas, PINs, usuarios operadores y notificaciones push (usa Firebase Admin).
 // Variables de entorno: FB_PROJECT_ID, FB_CLIENT_EMAIL, FB_PRIVATE_KEY
 const admin = require('firebase-admin');
 const crypto = require('crypto');
@@ -43,13 +43,17 @@ exports.handler = async (event) => {
     if (!us.exists) return json(403, { error: 'Sin acceso' });
     const yo = us.data();
     const esAdmin = yo.rol === 'admin';
+    const esStaff = esAdmin || yo.rol === 'operador';   // el operador puede notificar gastos, pagos y avisos
     const b = JSON.parse(event.body || '{}');
 
-    if (b.action === 'notificar') return json(200, await notificar(db, yo, esAdmin, b));
+    if (b.action === 'notificar') return json(200, await notificar(db, yo, esAdmin, esStaff, b));
     if (!esAdmin) return json(403, { error: 'Solo el administrador' });
     if (b.action === 'crearCasa') return json(200, await crearCasa(db, auth, b));
     if (b.action === 'crearLote') return json(200, await crearLote(db, auth, b));
     if (b.action === 'resetPin') return json(200, await resetPin(db, auth, b));
+    if (b.action === 'crearOperador') return json(200, await crearOperador(db, auth, b));
+    if (b.action === 'claveOperador') return json(200, await claveOperador(db, auth, b));
+    if (b.action === 'borrarOperador') return json(200, await borrarOperador(db, auth, b));
     return json(400, { error: 'Acción desconocida' });
   } catch (e) {
     console.error(e);
@@ -70,6 +74,9 @@ async function crearCasa(db, auth, { casaId, titular = '', deudaInicial = 0, pin
   catch (e) {
     if (e.code !== 'auth/email-already-exists') throw e;
     u = await auth.getUserByEmail(email);
+    // no pisar a un operador (o al admin) que use ese mismo nombre de usuario
+    const prev = await db.doc('usuarios/' + u.uid).get();
+    if (prev.exists && prev.data().rol !== 'casa') throw new ErrorUsuario(casaId + ' ya es el nombre de un usuario operador');
     await auth.updateUser(u.uid, { password: pin + SUFIJO_PIN });
   }
   const orden = parseInt((casaId.match(/\d+/) || ['999'])[0], 10);
@@ -103,7 +110,55 @@ async function resetPin(db, auth, { casaId, pin }) {
   return { casaId, pin };
 }
 
-async function notificar(db, yo, esAdmin, b) {
+// ---------- operadores ----------
+const claveAleatoria = () => {
+  const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from({ length: 8 }, () => abc[crypto.randomInt(0, abc.length)]).join('');
+};
+function validarClave(clave) {
+  clave = clave ? String(clave) : claveAleatoria();
+  if (clave.length < 6 || clave.length > 40) throw new ErrorUsuario('La contraseña debe tener entre 6 y 40 caracteres');
+  return clave;
+}
+async function operadorDe(db, uid) {
+  const d = await db.doc('usuarios/' + String(uid || '')).get();
+  if (!d.exists || d.data().rol !== 'operador') throw new ErrorUsuario('No es un operador');
+  return d;
+}
+
+async function crearOperador(db, auth, { usuario, clave, nombre = '' }) {
+  usuario = String(usuario || '').trim().toLowerCase();
+  if (!/^[a-z][a-z0-9._-]{2,29}$/.test(usuario) || usuario === 'admin') throw new ErrorUsuario('Usuario inválido (3 a 30 letras/números, empezando con letra)');
+  if ((await db.doc('casas/' + usuario.toUpperCase()).get()).exists) throw new ErrorUsuario('Ese nombre ya es una casa');
+  clave = validarClave(clave);
+  const email = usuario + '@' + DOMINIO;
+  let u;
+  try { u = await auth.createUser({ email, password: clave + SUFIJO_PIN }); }
+  catch (e) {
+    if (e.code === 'auth/email-already-exists') throw new ErrorUsuario('Ya existe un usuario ' + usuario);
+    throw e;
+  }
+  await db.doc('usuarios/' + u.uid).set({ rol: 'operador', usuario, nombre: String(nombre).slice(0, 80), tokens: [] });
+  return { usuario, clave };
+}
+
+async function claveOperador(db, auth, { uid, clave }) {
+  const d = await operadorDe(db, uid);
+  clave = validarClave(clave);
+  await auth.updateUser(d.id, { password: clave + SUFIJO_PIN });
+  await auth.revokeRefreshTokens(d.id);
+  await d.ref.update({ tokens: [] });
+  return { usuario: d.data().usuario, clave };
+}
+
+async function borrarOperador(db, auth, { uid }) {
+  const d = await operadorDe(db, uid);
+  try { await auth.deleteUser(d.id); } catch (e) { if (e.code !== 'auth/user-not-found') throw e; }
+  await d.ref.delete();
+  return { ok: true };
+}
+
+async function notificar(db, yo, esAdmin, esStaff, b) {
   const id = String(b.id || '');
   if (!id) throw new ErrorUsuario('Falta id');
 
@@ -116,7 +171,7 @@ async function notificar(db, yo, esAdmin, b) {
     });
   }
 
-  if (!esAdmin) throw new ErrorUsuario('Sin permiso');
+  if (!esStaff) throw new ErrorUsuario('Sin permiso');
 
   if (b.tipo === 'gasto') {
     const e = (await db.doc('egresos/' + id).get()).data();
