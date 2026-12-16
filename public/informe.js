@@ -96,10 +96,17 @@ export async function pdfInforme(D) {
   });
 
   // ----- estado por casa -----
-  titulo(D.avance ? 'Estado de cuenta por casa a la fecha de emisión' : 'Estado de cuenta por casa al cierre del mes');
   const casas = D.casas || [];
+  // Reservar el título, el encabezado, las casas y el total como un bloque.
+  const estilosCasas = { ...base.styles, cellPadding: { top: 1, bottom: 1, left: 1.6, right: 1.6 } };
+  const altoFila = doc.getLineHeightFactor() * estilosCasas.fontSize / doc.internal.scaleFactor + 2;
+  if (y + 3 + (casas.length + 2) * altoFila > 297 - base.margin.bottom) {
+    doc.addPage(); y = 18;
+  }
+  titulo(D.avance ? 'Estado de cuenta por casa a la fecha de emisión' : 'Estado de cuenta por casa al cierre del mes');
   const rojo = r => r.total > 0.004;
   tabla({
+    styles: estilosCasas, pageBreak: 'avoid',
     head: [['Casa', 'Meses adeudados', 'Deuda expensas', 'Cuotas extra pendientes', 'Total Bs']],
     body: casas.map(r => [r.id, r.meses ? String(r.meses) : '-', fmt(r.deudaExp), fmt(r.deudaExtra), r.total < -0.004 ? 'A favor ' + fmt(-r.total) : fmt(Math.max(0, r.total))]),
     foot: [['Total', '', fmt(D.totCasas.deudaExp), fmt(D.totCasas.deudaExtra), fmt(D.totCasas.total)]],
